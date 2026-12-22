@@ -1,0 +1,75 @@
+import argparse
+from pathlib import Path
+
+
+def main():
+    p = argparse.ArgumentParser(description="Offline lane-change review")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    wheel = sub.add_parser(
+        "wheel",
+        help="Check a local file for possible tire contact with double white paint",
+    )
+    wheel.add_argument(
+        "--between",
+        action="store_true",
+        help="Flag both stripes between estimated wheels in any single frame",
+    )
+    wheel.add_argument("--input", type=Path, required=True)
+    wheel.add_argument("--config", type=Path, default=Path("configs/baseline.yaml"))
+    wheel.add_argument("--out", type=Path, required=True)
+    for name in ("inspect", "replay", "label", "evaluate"):
+        s = sub.add_parser(name)
+        if name == "inspect":
+            s.add_argument("--input", type=Path, default=Path("data/raw"))
+        if name in ("label", "replay"):
+            s.add_argument("--manifest", type=Path, default=Path("data/manifest.json"))
+            s.add_argument("--split", default="dev")
+        if name == "replay":
+            s.add_argument("--seconds", type=float)
+            s.add_argument("--overlay", nargs=2, type=float, metavar=("START", "END"))
+            s.add_argument("--config", type=Path, default=Path("configs/baseline.yaml"))
+        if name == "evaluate":
+            s.add_argument("--run", type=Path, required=True)
+            s.add_argument("--labels", type=Path, default=Path("data/labels"))
+        else:
+            s.add_argument(
+                "--out",
+                type=Path,
+                default=Path(
+                    {
+                        "inspect": "data/manifest.json",
+                        "label": "data/labels",
+                        "replay": "runs/dev",
+                    }[name]
+                ),
+            )
+    a = p.parse_args()
+    if a.cmd == "wheel":
+        if a.between:
+            from .wheel_review import analyze_pair
+
+            return analyze_pair(a)
+        from .wheel_review import analyze
+
+        analyze(a)
+    elif a.cmd == "inspect":
+        from .media import inspect
+
+        inspect(a.input.expanduser(), a.out)
+    elif a.cmd == "replay":
+        if a.seconds is not None and a.seconds <= 0:
+            p.error("Expected positive seconds")
+        from .replay import replay
+
+        replay(a)
+    elif a.cmd == "label":
+        from .label import label
+
+        label(a)
+    else:
+        from .evaluate import evaluate
+
+        evaluate(a.run, a.labels)
+
+
+main()

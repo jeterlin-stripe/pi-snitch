@@ -1,0 +1,66 @@
+version: 1
+weights: weights/yolo26n.pt
+sha256: 9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef
+hz: 10
+size: 640
+tracker:
+  track_buffer: 8
+  track_high_thresh: 0.35
+  track_low_thresh: 0.1
+  new_track_thresh: 0.35
+  match_thresh: 0.8
+  fuse_score: true
+road:
+  horizon: 0.48
+  bottom: 0.94
+  half_top: 0.14
+  smoothing: 0.45
+event:
+  lane_changes: false
+  deadband: 0.08
+  stable: 0.4
+  gap: 0.45
+  min_score: 0.25
+  pre: 10
+  post: 5
+double_yellow:
+  enabled: true
+  hue: [12, 40]
+  min_saturation: 65
+  min_value: 75
+  min_span: 0.14
+  confirm_frames: 3
+centerline:
+  enabled: true
+  stable: 0.4
+  gap: 0.25
+  margin: 0.012
+  max_projection: 0.16
+  direction_window: 0.7
+  min_motion: 0.04
+  growth: 1.25
+  flow_margin: 0.35
+  min_support: 0.65
+partial_crossing:
+  enabled: true
+  horizon: 0.24
+  min_span: 0.065
+  stable: 0.3
+  gap: 0.25
+  timeout: 2.5
+wrong_side:
+  enabled: true
+  min_seconds: 1.0
+  min_direct: 3
+  gap: 0.25
+  max_projection: 0.10
+  margin: 0.008
+  window: 0.7
+  min_relative: 0.04
+  support_timeout: 1.2
+wheel:
+  min_width: 120
+  brightness: 106
+  dark: 34
+  min_samples: 3
+  max_gap: 0.10
