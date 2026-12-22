@@ -294,3 +294,11 @@ The dashed orange segment projects the divider to the bottom of the vehicle box.
 A trajectory review candidate requires the box to start fully left of the divider, overlap it and finish between both lines during the same movement interval. The margin is 5% of box width. At least three preceding samples and two final samples must support the starting and ending positions. Gaps over 160 ms or missing lane observations interrupt the trajectory. Never extrapolate a lane through an intersection to fill missing frames.
 
 This is a manual review aid. Verify a visible lane divider, a usable same-direction traffic lane to its right, and the car's position at turn onset. An empty strip, crosswalk, shoulder, lateral camera motion or indicator activity cannot establish these conditions alone. Leave ambiguous cases unresolved. The tool does not classify traffic permissions or issue a violation.
+
+## Angled crossings
+
+The unified analyzer samples car, truck and bus tracks at 10 Hz. It fits shallow yellow pairs with vertical scans and steeper white pairs with horizontal scans. This experimental check covers lines rising toward the right of the image. A side view must exceed 1.8 times the vehicle height in width during the transition.
+
+A candidate needs a pair moving from outside one edge of the vehicle box through its middle to beyond the other edge. Each paint sequence needs at least four samples. For white paint only, two sequences can trigger manual review when the pair enters the box and reappears near the opposite edge within three seconds. The fitted slopes must differ by less than 0.2 in horizontal pixels per vertical pixel and positions at a common height must agree within 3.5% of image width. Track gaps over 0.16 seconds break the sequence.
+
+Open the timeline image for three annotated samples. Blue segments show the fitted stripes and the orange cross estimates their midpoint at the bottom of the green vehicle box. Matching JSON files under `oblique/` contain the measurements. No paint is drawn during gaps. Perspective, camera motion and nearby markings can mislead the estimate. Check the original recording for wheel contact.

@@ -10,7 +10,7 @@ import cv2 as cv
 import numpy as np
 import yaml
 
-from . import pedestrian, summary, wheel_review
+from . import oblique, pedestrian, summary, wheel_review
 from .amber import amber_runs, patch
 from .lane_pass import crossings, stripes
 from .media import inspect, save
@@ -25,6 +25,7 @@ class Cars:
 
     def __init__(self, ocr):
         self.ocr = ocr
+        self.pairs = oblique.PairReview()
         self.boxes = defaultdict(dict)
         self.paint = defaultdict(list)
         self.turns = defaultdict(list)
@@ -33,6 +34,7 @@ class Cars:
         self.previous = None
 
     def observe(self, t, frame, tracks):
+        self.pairs.observe(t, frame, tracks)
         h, w = frame.shape[:2]
         gray = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
         small = cv.resize(gray, (960, 540))
@@ -180,6 +182,7 @@ def analyze_recording(src, out, *, ocr=True, masks=False):
     runs = {name: out / name for name in ("lines", "wheel", "straddle", "pedestrian")}
     coverage = [
         "Centerline and lane replay · lane changes enabled for this run only.",
+        "Angled double yellow and white crossings · 10 Hz box estimates. Interrupted paint requires manual review.",
         "Double white contact and straddling · native frames.",
         "Pedestrian clearance and car tracking · 10 Hz. Car IDs refer to tracks.jsonl only.",
         "Car crossings and right turns · image estimates. Repeated amber at 10 Hz triggers native-frame review. Missing flashes do not prove an unused signal.",
@@ -223,6 +226,7 @@ def analyze_recording(src, out, *, ocr=True, masks=False):
         pedestrian.run(Namespace(input=src, out=runs["pedestrian"]), observe)
     print("Reviewing signals and turns", flush=True)
     car_reports(src, out, cars, unified)
+    oblique.report(src, out, cars.pairs, unified["events"])
     print("Checking both double white rules", flush=True)
     wheel_review.analyze(
         Namespace(input=src, out=runs["wheel"], config=effective),
