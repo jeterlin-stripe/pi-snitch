@@ -1,14 +1,27 @@
 # Pi Snitch
 
-Local dashcam review for Taiwan traffic scenarios. The current prototype runs on macOS. Raspberry Pi deployment is planned. Review all candidates manually.
+Pi Snitch reviews dashcam footage on your Mac and saves clips of traffic events for you to check. It’s designed for forward-facing cameras on roads with right-hand traffic, including Taiwan. Raspberry Pi support is planned.
 
-**Current default** — Review wrong-way travel and double-yellow crossings only. The general lane-change workflow below is optional. Set event.lane_changes to true before running the lane-change labeling and evaluation workflow. The lane-change evaluator does not score centerline candidates.
+**Video stays local.** Pi Snitch leaves originals untouched and never uploads footage or submits reports. Detections are estimates for human review.
 
-Run from this directory. This Mac prototype saves other vehicles’ possible lane changes for human review. Properly signalled maneuvers count. Optional car review tools run OCR locally. There is no legal classification, remote inference, upload, or submission. The original recordings stay in place. Use a local, non-synced disk for footage and results. Generated video can contain identifiable details.
+## Supported detections
 
-## Setup
+| Detection | What Pi Snitch looks for | Availability |
+| --- | --- | --- |
+| [Wrong-way driving](docs/review-guide.md#centerline-review) | An approaching vehicle on the camera car’s side of a double yellow line | Default |
+| [Wrong-side travel](docs/review-guide.md#sustained-wrong-side-travel) | A vehicle traveling in your direction on the far side of the double yellow line | Default |
+| [Double yellow crossing](docs/review-guide.md#partial-crossing-review) | A vehicle crossing both stripes or overlapping them before clearing the line | Default |
+| [Double white line contact](docs/review-guide.md#double-white-line-wheel-review) | A tire touching a stripe or both stripes between the wheels | Optional |
+| [Lane change](docs/review-guide.md#review-a-drive) | A vehicle moving into a neighboring lane, with or without signaling | Optional |
+| [Turn signal use](docs/review-guide.md#turn-signal-screening) | Repeated flashes before and during a lane change | Optional |
+| [Pedestrian clearance](docs/review-guide.md#pedestrian-visibility-review) | A vehicle passing close to a pedestrian on a crosswalk | Experimental |
+| [Right turn from an inner lane](docs/review-guide.md#right-turn-approach-review) | Rightward movement across a possible outer lane near a turn | Experimental |
 
-For an existing environment, use `source .venv/bin/activate`. To reproduce on Apple Silicon, install Python 3.11 and FFmpeg with libx264 and ffprobe, then run the following one-time connected setup.
+[License plate recognition](docs/review-guide.md#rear-car-review-on-macos) is available separately for newer Taiwanese car plates. It requires Tesseract.
+
+## Quick start on macOS
+
+Install Python 3.11 and FFmpeg with `ffprobe` and `libx264`. From the project root, run this one-time setup with an internet connection.
 
 ```sh
 python3.11 -m venv .venv
@@ -16,269 +29,15 @@ source .venv/bin/activate
 python -m pip install -r requirements.lock
 mkdir -p weights data/raw
 curl -fL https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt -o weights/yolo26n.pt
-shasum -a 256 weights/yolo26n.pt
 ```
 
-The pinned checksum in configs/baseline.yaml is checked before loading. Use trusted weights only. Runtime disables Ultralytics network checks, sync and automatic installs. To enforce offline execution for any command below on this Mac, replace `python` with `sandbox-exec -p '(version 1)(allow default)(deny network*)' .venv/bin/python`. Keep local paths in manifests. The configuration assumes a forward-facing upright image.
+Place a recording in `data/raw/` on a local, non-synced drive. Run the default checks on the first minute.
 
 ```sh
-python -m pytest -q
-python -m tools.smoke
-python -m tools.fixture
-python -m dashcam replay --manifest data/synthetic.json --out runs/synthetic-check --overlay 0 2
+python -m dashcam inspect --input data/raw --out data/manifest.json
+python -m dashcam replay --manifest data/manifest.json --seconds 60 --overlay 0 60 --out runs/first-minute
 ```
 
-The smoke test repeats a package sample image. The generated movie has no real motion. The integration tests use deterministic vehicle boxes over rendered lane lines. None measures driving accuracy. Use fresh run directories and fresh manifest names. Only test fixtures belong under data/synthetic.
+Open `runs/first-minute/report.md` to review the results. Omit `--seconds 60` to process the full recording and choose a fresh output directory for each run.
 
-The example filenames and track IDs below are placeholders. Use your own local paths and track IDs. The optional regression recordings in `data/fixtures/` are private and excluded from Git. Their tests skip when absent.
-
-## Review a drive
-
-1. Inspect a file or directory. The default is data/raw. Inspection hashes each recording and decodes the video to check presentation timestamps and corruption. Read any error rows before proceeding.
-
-```sh
-python -m dashcam inspect --input "/local/path to recordings" --out data/manifest.json
-```
-
-2. Assign entire trips before tuning. Each file starts as a separate development drive. In the JSON, set split to dev or holdout. Keep at least one whole trip untouched if possible. For consecutive files, confirm continuity from original timestamps and the end/start images. Give them the same drive, an offset in seconds equal to the sum of prior durations, and verified_continuous set to true after the first segment. Unverified joins, differing dimensions or rotation, duplicate sources and conflicting splits are rejected. Keep gaps separate and assign the same split to all parts of that trip. With one trip, use separate continuous blocks divided by more than 15 seconds and longer than any extended clip, label findings exploratory and confirm on another trip.
-
-3. Label continuous footage before looking at predictions. Include negative stretches and aim for 30 varied minutes when available. Note lighting, rain, bends, dense scooter traffic, merges, shadows, occlusions and missing conditions in local notes.
-
-```sh
-python -m dashcam label --manifest data/manifest.json --split dev --out data/labels
-```
-
-Space toggles play. Comma steps back up to 31 frames, period advances. Pause on the frame where the bottom center of another vehicle crosses a discernible boundary into an adjacent lane. Select 1 car, 2 motorcycle/scooter, 3 bus or 4 truck. Click inside the vehicle near its bottom center, then press L or R for the landing direction from the driver's perspective. Toggle A before marking an ambiguous merge, prolonged straddle or obscured crossing. Exclude the camera car. U removes the last label for the current video. V confirms the continuous interval through this frame, including uneventful footage. Press V at the last frame to continue. Q exits. Resume starts after the last V, so confirm completed work before quitting. Labels persist immediately. Check existing marks if replaying an unfinished interval. CSV times are file-relative and anchors use normalized upright coordinates.
-
-4. Smoke-test the first minute per drive. Check the overlay, then process all development recordings. Freeze the config before repeating with holdout and a different output folder.
-
-```sh
-python -m dashcam replay --manifest data/manifest.json --split dev --seconds 60 --overlay 0 60 --out runs/first-minute
-python -m dashcam replay --manifest data/manifest.json --split dev --config configs/baseline.yaml --out runs/dev
-python -m dashcam evaluate --run runs/dev --labels data/labels
-```
-
-## Interpretation
-
-Replay uses local YOLO26n CPU at 640 pixels with letterboxing, ByteTrack including low-score association, and a 10 Hz presentation-time grid. OpenCV estimates two straight ego-lane boundaries using median Hough fits and background optical flow. A track must establish its side for 0.4 s and settle beyond a 0.08 lane-width deadband. The trigger is interpolated between samples. Camera motion and lost geometry can produce uncertain candidates. This baseline can miss changes farther away, outside the two boundaries, on curves, in intersections, during track loss or with worn paint. Inspect overlays and tune the road ROI on dev only.
-
-Each run contains the input manifest, config, package versions, model digest, events.jsonl, local queue.json, report.md and metrics.json. Event times and overlay ranges are drive-relative. Clean clips preserve source cadence through FFmpeg trimming and H.264 re-encoding without audio. Overlaps share media. Requested context runs from 10 seconds before crossing to 5 seconds after settlement, clipped at gaps or source limits. Debug video is sampled separately. Byte savings depend on source encoding and audio. Prefer merged duration savings when encodings differ. Partial runs omit byte savings. Peak memory is for the Python process.
-
-Evaluation writes evaluation.json, evaluation.md and review.html. Open review.html locally for timed links to false positives and misses. Only explicitly reviewed intervals count. Clean and uncertain-inclusive scores match direction, class, time within one second and anchor inside the nearest sampled box within 210 ms. Check identity ties manually. Extra triggers count as false positives. Motorcycle counts include scooters. Coverage checks the available 10 s before and 5 s after each independent label. Undefined metrics are null. Treat fewer than 30 observable events as a pilot. The 90% clean recall target needs independent validation with the reported Wilson interval.
-
-## ARM64 follow-up
-
-On 64-bit Linux with Python 3.11, install python3-venv, ffmpeg, libgl1 and libglib2.0-0, create the venv and try the lock above. It was resolved on macOS. If ARM wheels differ, resolve ultralytics, torch, torchvision, lap, av, numpy, opencv-python, pyyaml and pytest in a separate venv and freeze a platform lock. Verify the same weight digest with sha256sum. On the Pi, use local copies of the same dev files, update manifest paths and run the CPU reference first.
-
-```sh
-for hz in 5 8 10; do
-  sed "s/^hz: .*/hz: $hz/" configs/baseline.yaml > "data/pi-$hz.yaml"
-  python -m dashcam replay --config "data/pi-$hz.yaml" --out "runs/pi-$hz"
-  python -m dashcam evaluate --run "runs/pi-$hz" --labels data/labels
-done
-```
-
-Pi hardware, NCNN FP16 parity, live recording, thermal behavior and recording loss remain untested. Compare identical drives and labels before selecting a backend. Run a two-hour 1080p30 capture test separately with a bounded analysis queue. Measure recording loss separately from skipped samples, targeting under 0.1% recording loss, at least 8 analyzed FPS, no throttling and zero outbound transfers.
-
-
-## Double yellow markings
-
-The baseline searches the road band for two distinct yellow stripes with a visible gap, comparable widths and consistent perspective. It highlights the strongest supported pair after three consecutive compatible samples. A missing pair resets confirmation. This runs independently of the lane-change trigger, even when the ordinary lane fit fails. It does not determine whether a vehicle crossed the lines or was driving against traffic.
-
-Use the replay command with --overlay 0 60 to draw both stripes and a DOUBLE YELLOW label during the first minute. Each positive sample in double-yellow.jsonl includes drive time (time_s), file time (source_s), and left and right stripe endpoints in normalized upright image coordinates. The count is in metrics.json under counts.double_yellow_samples. Older configurations without double_yellow leave this feature disabled.
-
-Tune double_yellow in configs/baseline.yaml on development drives only. Hue uses OpenCV's 0–179 scale. min_span is the minimum vertical fraction of image height. The straight-line fit can miss sharp curves, faded paint and occlusions. Similar yellow patterns can cause false positives. Confirm against independently marked intervals before drawing accuracy conclusions.
-
-## Centerline review
-
-The centerline rules assume an unmirrored forward-facing camera, right-hand traffic and a double yellow divider separating opposing travel. Set centerline.enabled to false for other views. Run replay with --overlay 0 60 to see the first minute. An orange outline highlights an active review candidate. Check report.md and centerline-review.json for timestamps, track IDs and the merged clean clip. These observations remain separate from events.jsonl and lane-change scoring. The queue includes clips from both detectors.
-
-- double_yellow_crossing requires a tracked bottom center to move from beyond one stripe to beyond the other, with stable observations on both sides. No crossing is inferred outside the visible paint span.
-- wrong_way compares changes in vehicle height and vertical motion against nearby background flow. The trigger can use a short extension of the stripe fit above visible paint, marked projected. A layout_uncertain flag means nearby tracks on both sides contradict the assumed traffic layout. Check camera orientation and the road before interpreting any such result.
-
-For wrong_way, crossing_s and settled_s delimit the observation window, not an observed crossing. Times are drive-relative, source_s is file-relative. Candidates are unverified and can miss maneuvers during occlusion, track loss or missing paint. No legal determination is made.
-
-
-### Partial crossing review
-
-When the divider becomes visible under a vehicle, the initial side can be unknown. The optional partial_crossing check uses a wider vertical search and requires the box to overlap both stripes on multiple samples, then clear the paint consistently. The extended and standard stripe fits must agree in their shared region before clearance counts. A possible_double_yellow_crossing records the first overlap and later clearance. The exact crossing instant and tire positions are unknown. This review signal is weaker than a tracked change of side. It uses no plate data.
-
-### Sustained wrong-side travel
-
-With wrong_side.enabled, a vehicle already left of the double yellow divider can trigger review without an observed crossing. The bottom center must clear the left stripe by a safety margin for at least one second, with at least three direct measurements. The detector looks for a receding vehicle or one keeping pace while the road moves toward the camera. An approaching car on the left is normally opposing traffic. The existing approaching-on-right alert stays separate.
-
-The orange outline starts at confirmed_s. Dashed orange lines show the estimated extension of the observed paint. In centerline-review.json, wrong_side uses crossing_s for the first supported side observation and settled_s for the last one. Neither implies an exact crossing or return time. The duration includes short tolerated gaps. Missing paint, sustained loss of motion evidence, a change of side or a lost track ends the episode. Check direct_samples, projected_samples and layout_uncertain during review. This assumes unmirrored forward-facing footage and right-hand traffic. Camera turns, grade changes, occlusion and unusual road layouts can give misleading results.
-
-### Parked cars on the right
-
-A nearby stationary vehicle can grow rapidly as the camera approaches. The right-side approach rule checks each step against the larger of the 75th percentile of nearby vertical flow and the median with a configurable margin. It requires consistent excess motion across the window and skips edge-clipped boxes. This can miss slow approaches or vehicles with limited background texture. Owner labels stay in data/labels and are never read during replay.
-
-### Double white line wheel review
-
-Run from the project root with a fresh output directory and a local video showing double white paint.
-
-```sh
-sandbox-exec -p '(version 1)(allow default)(deny network*)' .venv/bin/python -m dashcam wheel --input data/fixtures/double-white.mp4 --out runs/white-check
-```
-
-This Mac command scans every frame with local model weights. It checks each tracked car for a tire-shaped dark region near the road and fits a pair of bright stripes below it. A candidate requires estimated overlap with either stripe on three samples from the same track, wheel and stripe, at most 0.10 s apart. No maneuver is required. Left and right refer to the image.
-
-Open report.md for intervals and wheel.json for source timestamps and pixel measurements. When candidates exist, wheel-review.mp4 shows selected frames with pauses. Compare the clean crop with the magenta tire estimate, cyan stripe centers and dashed amber projections. The gap is measured vertically in source pixels. The projection is limited to 16 pixels or 5.5% of car width, whichever is smaller.
-
-This profile assumes double white markings. Shadows can resemble tires and bright road features can resemble paint. The detector cannot establish continuous solid paint or physical contact under an occlusion. Use the original recording for verification.
-
-### Single-frame straddling review
-
-Use this mode for a rear view when the evidence is both stripes between the wheels. One frame qualifies independently of tire contact, tracking history or a lane change.
-
-```sh
-sandbox-exec -p '(version 1)(allow default)(deny network*)' .venv/bin/python -m dashcam wheel --between --input data/fixtures/double-white.mp4 --out runs/straddle-check
-```
-
-The detector searches for two separated dark wheel edges within the same car. Both fitted stripes must fit inside the estimated inner wheel boundaries at road level. Pink boxes show the wheel estimates. Cyan marks visible stripe segments and amber dashes show any projection through shadow. The projection limit is 8.5% of vehicle width. Wide side views are filtered using box proportions. These heuristics can miss oblique cars or misread shadows and road symbols.
-
-Review individual PNG files via report.md or play straddle.mp4 for paused close-ups. Each observation in straddle.json describes one car in one frame. Multiple observations can represent the same event.
-
-### Candidate grouping and regression check
-
-The between-wheels report groups boxes with at least 50% intersection over union and at most wheel.max_gap seconds between observations (0.10 by default). One detection is sufficient. The selected frame maximizes estimated stripe clearance from the wheels in pixels multiplied by the visible fraction of the fitted stripe length along the image height. Ties favor the earliest observation. This is a geometry heuristic. All samples remain available for review.
-
-Run the local regression from the project root with the installed weights and FFmpeg.
-
-```sh
-sandbox-exec -p '(version 1)(allow default)(deny network*)' .venv/bin/python -m pytest -q tests/test_straddle.py
-```
-
-The full video test checks the SHA-256 of data/fixtures/double-white.mp4 and expects one candidate with 11 observations beginning at frame 149 (4.967 s). It skips if the local file is absent. Video, weights and review outputs stay outside Git.
-
-### Pedestrian visibility review (未禮讓行人)
-
-Run from the project root on a local forward-facing recording, choosing a fresh output folder.
-
-```sh
-sandbox-exec -p '(version 1)(allow default)(deny network*)' .venv/bin/python -m dashcam.pedestrian --input data/fixtures/pedestrian.mp4 --out runs/crosswalk-test
-```
-
-At 10 Hz the reviewer looks for a person who disappears briefly and a similar person who appears nearby beside four regularly spaced bright bars. The same tracked vehicle must move across the estimated position during the gap. Check report.md and review.json. Half-speed clips show a clean road view above the marked crop. Green indicates person detections, orange a vehicle and cyan possible crossing paint. The gap has no inferred person box.
-
-This experimental rule can miss continuously visible pedestrians, faded paint, track changes and long occlusions. Different people can be associated incorrectly. Camera motion and perspective affect apparent separation. Review the original video before interpreting the result. The tool does not measure real-world distance or establish a legal violation.
-
-### Three-stripe proximity screening
-
-The pedestrian command also reviews continuously visible pairs. It estimates walking direction from lateral movement relative to repeated paint. For a linked visibility gap, later movement may supply direction for an earlier visible sample. The report identifies that inference. No gap is measured while the pedestrian is hidden.
-
-The screen uses the pedestrian box bottom midpoint and the nearest vehicle box edge in the walking direction. Both bottom positions must be near the observed crossing band. Four local paint bars give three center-to-center spacings. Their median defines one interval. A red ruler shows three intervals. The closest eligible sample is saved automatically. Under two intervals is high priority, two to under three is review, and three or more produces no proximity alert. A visibility gap alone can still be reported separately.
-
-These image estimates depend on camera angle and bounding boxes. They cannot verify actual bumper entry, a stop, physical distance or a legal violation. Reports require human review.
-
-### Pedestrian regression checks
-
-```sh
-sandbox-exec -p '(version 1)(allow default)(deny network*)' .venv/bin/python -m pytest -q tests/test_pedestrian.py tests/test_stripe_gap.py tests/test_pedestrian_video.py
-```
-
-The video regression uses the checksum of the local pedestrian clip and skips if it is absent. It runs the full command and checks one candidate, the 5.80 s still, the approximate 1.37 interval estimate, the visibility gap and the replay.
-
-Synthetic tracks test both walking directions, stops, vehicles passing behind and separation of at least three stripe intervals. A box that stays at the approach edge for five samples with stable paint and vehicle coordinates is excluded from proximity alerts. This narrow filter can miss slow movement and does not establish a full stop in a moving camera view. Negative cases still need validation on labeled recordings.
-
-### Angled and partially obscured markings
-
-When the standard horizontal scan fails, the pedestrian reviewer samples 14 orientations around the feet, using local brightness percentiles. It masks detected objects and requires four regular bars across multiple adjacent scan lines. For angled markings the distance and ruler follow the estimated crossing axis.
-
-Short gaps can use optical flow for up to 0.4 seconds on the same pedestrian track. The fit must agree in both directions and at least two bars must remain visible. Dashed pink segments are inferred. Only independently detected bars contribute to the walking direction. The closest estimate from directly observed or adaptive markings takes precedence over tracked estimates. Tracked measurements are always marked for review.
-
-A zero count can indicate that the camera angle, occlusion or illumination prevented a measurement. For a full diagnostic replay, use the exact source and run folder from a completed pedestrian review.
-
-```sh
-sandbox-exec -p '(version 1)(allow default)(deny network*)' .venv/bin/python -m tools.pedestrian_review data/fixtures/pedestrian.mp4 runs/crosswalk-test --stills 5.8 6.0
-```
-
-The diagnostic replay shows track IDs. Source video and generated files stay local.
-
-### Optional crosswalk segmentation
-
-Run the pedestrian review first. Mask2Former can then show predicted crossing regions even if the geometry detector cannot count individual bars. It reads the same original file, checks its checksum against review.json and uses that run's person and vehicle tracks. It leaves the three-stripe results unchanged.
-
-Install requirements-segmentation.txt in the project environment. Place config.json, preprocessor_config.json and model.safetensors from [the tested Mask2Former revision](https://huggingface.co/facebook/mask2former-swin-large-mapillary-vistas-semantic/tree/4772b6bf101d91f2534c106dc524d906aeb3c68a) under weights/mapillary. The loader verifies all three hashes. Review model licensing before distribution. Weights and recordings are excluded from Git.
-
-Example for the completed pedestrian run, using a fresh output directory
-
-```sh
-sandbox-exec -p '(version 1)(allow default)(deny network*)' .venv/bin/python -m dashcam.crosswalk --input data/fixtures/pedestrian.mp4 --run runs/paint-pedestrian --out runs/crosswalk-mask-example --hz 2 --stills 5.8 6.1
-```
-
-Choose 1, 2, 5 or 10 Hz. The report includes separate stills for selected evidence times and requested timestamps that fall between replay samples. Use timestamps present in the 10 Hz source review. At 2 Hz short encounters may be missed.
-
-The cyan mask uses the winning Lane Marking - Crosswalk class and excludes scores at or below 0.25 and components smaller than 24 output pixels. Scores are uncalibrated. Green and orange boxes mark track pairs whose estimated ground points are within two output cells per axis of the same component. The horizontal and vertical search limits are two person heights and one person height respectively. These are review heuristics. A shared region does not establish direction, stripe spacing, failure to stop or a traffic violation. P and V numbers are temporary track IDs.
-
-The compact [SegFormer comparison model](https://huggingface.co/qubvel-hf/segformer-finetuned-sidewalk-10k-steps) missed the known pedestrian crossing in the initial evaluation. It is excluded from the review command.
-
-### Crossing masks and stripe clearance
-
-The crosswalk command now checks extra frames when the 10 Hz tracks show a plausible approach. It checks the pedestrian and vehicle against the same predicted crossing region. Walking direction is estimated from motion relative to the first stripe in units of local stripe spacing. The new check requires at least four independent paint observations, consistent direction and apparent vehicle movement relative to the paint. At most 0.35 stripe intervals of boundary uncertainty are allowed on a shared mask. The under-three threshold is unchanged. A mask alone cannot provide a distance.
-
-Measurements based on tracked paint remain secondary when direct observations exist. Pair checks are in regions.json. Nearby pairs with insufficient evidence stay in manual review. The additional measurements are experimental. Changing perspective, mismatched stripe groups and box edges can bias the estimate. Synthetic negative tests cover apparent camera movement, stopping, passing behind and maintaining clearance. They do not establish performance on unlabeled drives.
-
-### One report per recording
-
-Pass completed runs for the same local input. The command checks the video digest and uses the current track and mask records. Keep the run directories in place for relative evidence links. Choose a fresh output directory each time.
-
-```sh
-sandbox-exec -p '(version 1)(allow default)(deny network*)' .venv/bin/python -m dashcam.summary --input data/fixtures/pedestrian.mp4 --pedestrian runs/paint-pedestrian --regions runs/join-pedestrian --out runs/combined-example
-```
-
-Include --lines for a centerline and lane replay, --straddle for wheel --between, or --wheel for tire overlap. Only the requested runs are summarized. A recording can have multiple signals for the same incident. report.md lists candidates separately from manual checks and summary.json contains the individual comparisons. The source crops use green for pedestrians, orange for vehicles, cyan for paint and red for a three-interval ruler.
-
-### Rear car review on macOS
-
-Use a unique track cache per clip. The first run generates it from the baseline weights at 10 Hz. Subsequent runs reuse the cache. Select the ByteTrack car ID for the vehicle under review. Tesseract and FFmpeg with libx264 must be available on PATH.
-
-```sh
-sandbox-exec -p '(version 1)(allow default)(deny network*)' .venv/bin/python -m tools.car_review data/raw/example-car.mp4 data/example-car-tracks.jsonl 2 runs/car-example-car
-```
-
-The reader assumes the newer [Taiwan private car format](https://zh.wikipedia.org/zh-tw/臺灣車輛牌照#現行一般號牌樣式一覽) with three letters and four digits. This checks the shape only. O and I in the suffix become 0 and 1. A candidate needs three distinct frames and a majority of frames with a formatted result. Conflicting passes abstain. Raw OCR stays in measurements.json. The lamp overlay estimates amber coverage in two fixed regions of a rear-facing car view. Review the road markings and signal visibility manually before drawing conclusions.
-
-### Crossing and indicator review
-
-After creating the car track cache, run the following locally with FFprobe and FFmpeg on PATH.
-
-```sh
-sandbox-exec -p '(version 1)(allow default)(deny network*)' .venv/bin/python -m tools.lane_review data/raw/example-car.mp4 data/example-car-tracks.jsonl 2 runs/car-example-car
-```
-
-Open `crossings.md` in the output directory. The detector fits bright markings below the car at 10 Hz. It follows the estimated intersection with the bottom of the box from one side to the other through the center. This estimates crossing time using the visible car box. It cannot distinguish every painted feature from a lane divider. Each clip includes up to two seconds before and one second after. Lamp color is measured on native frames with interpolated boxes. Missing boxes remain unscored. A small amber fraction alone cannot establish failure to signal.
-
-Each event JSON stores geometry as time and a six-value fit (horizontal offset from vehicle center, dx/dy, paint width, nearest row distance, farthest row distance, supporting row count). All fit values except slope are divided by box width. Positive offset means paint to the right. Lamp rows contain time and left and right amber fractions.
-
-### Turn signal screening
-
-The lane review command also checks the indicator on the side of travel for the two seconds before each crossing and throughout it. Run it into a fresh output directory to compare with an earlier review. The panel shows mean intensity of the brightest 8% of pixels for luminance and red separately (0–255). The JSON field `t_left_right_amber_luma_red` contains seconds and two triples of amber fraction, bright luminance and bright red. Missing measurements are null. The `signal` field contains accepted blink centers on each side and phase summaries.
-
-A pulse must rise and fall in amber area (2 percentage points), luminance (32 levels) or red (40 levels). Simultaneous brightening on both sides suppresses a pulse. At least three pulses with similar spacing (0.38–1.25 seconds and at most 30% variation between consecutive intervals) form a pattern. A gap over 1.25 seconds between blink centers or to the phase boundary marks partial activity. A measurement gap over 150 ms marks incomplete coverage. These are provisional screening settings. Missing pulses, synchronized braking, clipped highlights, a small car or a moving reflection can mislead the detector. Confirm signals visually. The tests use simulated lamps and do not establish accuracy on real vehicles.
-
-### Oblique rear signal review
-
-For a turn without a measured lane crossing, use the existing 10 Hz car track cache and a selected rear car ID. Example for the local positive sample:
-
-```sh
-sandbox-exec -p '(version 1)(allow default)(deny network*)' .venv/bin/python -m tools.signal_review data/raw/example-turn.mp4 data/example-turn-tracks.jsonl 169 runs/blink-example-turn
-```
-
-The wider search follows the densest amber patch across the car, including the center of the box in oblique views. It requires at least three similarly timed pulses near one another. The amber ellipse and timeline mark accepted pulses. Side estimation assumes a centered rear plate and requires consistent same-frame comparisons. Treat hazards, reflections, front views and offset plates as possible sources of error. Lane review also reports wide amber activity separately from the fixed lamp regions. A positive result alone cannot establish correct timing or lane choice.
-
-### Right-turn approach review (右轉彎未先駛入外側車道)
-
-Use the selected car's 10 Hz cache from the same recording and a new output path. Replace the example paths and ID with local values.
-
-```sh
-.venv/bin/python -m tools.right_turn_review data/raw/example.mp4 data/example-tracks.jsonl 2 runs/turn-example
-```
-
-Read `report.md` and the 10 Hz diagnostic replay together. Green shows the car. Orange marks the possible left divider of the outer lane. Cyan marks its possible right boundary. The second fit searches left of cyan for a sustained stripe that diverges toward the camera. The tool compares horizontal optical flow on the car with the upper background. It lists sustained rightward movements and assesses the first one (at least four samples above 2% of frame width per sample and 18% total), then searches the preceding five seconds of continuous tracking for narrow white paint. Projected separation uses car box widths at the bottom of the box. It is sensitive to perspective and vehicle angle.
-
-The dashed orange segment projects the divider to the bottom of the vehicle box. The white cross marks the box center. Divide the signed horizontal distance from the divider by projected lane width to get the offset. Positive values point toward cyan. The box approximates the vehicle footprint and cannot locate individual wheels.
-
-A trajectory review candidate requires the box to start fully left of the divider, overlap it and finish between both lines during the same movement interval. The margin is 5% of box width. At least three preceding samples and two final samples must support the starting and ending positions. Gaps over 160 ms or missing lane observations interrupt the trajectory. Never extrapolate a lane through an intersection to fill missing frames.
-
-This is a manual review aid. Verify a visible lane divider, a usable same-direction traffic lane to its right, and the car's position at turn onset. An empty strip, crosswalk, shoulder, lateral camera motion or indicator activity cannot establish these conditions alone. Leave ambiguous cases unresolved. The tool does not classify traffic permissions or issue a violation.
+See the [review guide](docs/review-guide.md) for optional detectors, offline setup checks, testing and evaluation.
