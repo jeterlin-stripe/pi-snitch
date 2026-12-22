@@ -66,7 +66,10 @@ def main():
     p.add_argument("tracks", type=Path)
     p.add_argument("track", type=int)
     p.add_argument("out", type=Path)
-    args = p.parse_args()
+    run(p.parse_args())
+
+
+def run(args, *, ocr=True):
     out = args.out
     out.mkdir(exist_ok=True, parents=True)
     rows = list(map(json.loads, args.tracks.read_text().splitlines()))
@@ -92,7 +95,7 @@ def main():
         spot = patch(car)
         spots.append((t, spot))
         data[t] = ((l, b, r, y), spot)
-        if t + 1e-6 >= next_read:
+        if ocr and t + 1e-6 >= next_read:
             next_read = t + 0.1
             for plate, x, rect in plates(car):
                 anchors[t] = (plate, x, rect)
@@ -227,7 +230,7 @@ def main():
         raise RuntimeError("Encoding failed")
     save(
         out / "measurements.json",
-        {"pulses": pulses, "plate_matches": matches, "spots": spots},
+        {"pulses": pulses, "plate_matches": matches, "side": side, "spots": spots},
     )
     summary = [
         f"# {identification}",

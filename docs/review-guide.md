@@ -30,6 +30,20 @@ The smoke test repeats a package sample image. The generated movie has no real m
 
 The example filenames and track IDs below are placeholders. Use your own local paths and track IDs. The optional regression recordings in `data/fixtures/` are private and excluded from Git. Their tests skip when absent.
 
+## Analyze a single recording
+
+```sh
+python -m dashcam analyze --input data/raw/example.mp4 --out runs/review
+```
+
+Choose a new output directory. The command inspects one recording and enables lane changes in its own saved config. It leaves the baseline and originals unchanged. Use `--no-ocr` to skip plate recognition. If Tesseract is missing, the report records that OCR was skipped. Videos can still show plates and people. Add `--masks` only after installing the optional segmentation packages and local weights.
+
+Start with `report.md` or read `summary.json` for a time-ordered list and relative evidence paths. A candidate warrants review. A manual check has incomplete or ambiguous evidence. An observation such as flashing amber provides context. Events can overlap. These labels describe evidence, not legal findings or calibrated probabilities.
+
+The baseline replay handles centerlines and lane changes. A second, higher-resolution pass shares 10 Hz tracks between pedestrians, car crossings, signals, turns and OCR. The two white-line rules share a native-frame detection pass. Signal analysis uses native frames around car crossings and for tracks with repeated amber in the sampled view. Direct rear OCR votes determine the plate candidate. Angled readings are shown separately. Only reuse `tracks.jsonl` with the original recording and matching car tools. IDs from other passes are independent.
+
+For long drives the full workflow can be slow and generate large local reports. Use the individual workflows below for selected checks, independent labeling or evaluation.
+
 ## Review a drive
 
 1. Inspect a file or directory. The default is data/raw. Inspection hashes each recording and decodes the video to check presentation timestamps and corruption. Read any error rows before proceeding.

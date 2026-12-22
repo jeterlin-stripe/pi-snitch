@@ -3,8 +3,21 @@ from pathlib import Path
 
 
 def main():
-    p = argparse.ArgumentParser(description="Offline lane-change review")
+    p = argparse.ArgumentParser(description="Local dashcam review")
     sub = p.add_subparsers(dest="cmd", required=True)
+    analyze = sub.add_parser(
+        "analyze", help="Run local detectors and build one recording timeline"
+    )
+    analyze.add_argument("--input", type=Path, required=True)
+    analyze.add_argument("--out", type=Path, required=True)
+    analyze.add_argument(
+        "--no-ocr", action="store_true", help="Skip local Tesseract plate recognition"
+    )
+    analyze.add_argument(
+        "--masks",
+        action="store_true",
+        help="Include optional local crosswalk segmentation",
+    )
     wheel = sub.add_parser(
         "wheel",
         help="Check a local file for possible tire contact with double white paint",
@@ -44,6 +57,10 @@ def main():
                 ),
             )
     a = p.parse_args()
+    if a.cmd == "analyze":
+        from .analyze import analyze_recording
+
+        return analyze_recording(a.input, a.out, ocr=not a.no_ocr, masks=a.masks)
     if a.cmd == "wheel":
         if a.between:
             from .wheel_review import analyze_pair

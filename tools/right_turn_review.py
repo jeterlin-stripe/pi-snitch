@@ -111,19 +111,22 @@ def main():
     items = list(observations(args.video, rows, args.track))
     if not items:
         raise ValueError("No matching car")
-    out = args.out
+    render(args.video, args.track, args.out, items)
+
+
+def render(video, track, out, items):
     out.mkdir(parents=True, exist_ok=False)
     result = assess(items)
     save(
         out / "measurements.json",
-        {"track": args.track, "assessment": result, "samples": items},
+        {"track": track, "assessment": result, "samples": items},
     )
     by_time = {row["t"]: row for row in items}
     highlights = {}
     lines = [
         "# Right turn review · 右轉彎未先駛入外側車道",
         result["status"],
-        f"Track {args.track} · [Replay](review.mp4) · [Measurements](measurements.json)",
+        f"Track {track} · [Replay](review.mp4) · [Measurements](measurements.json)",
     ]
     for key, title in (
         ("marking", "Possible right boundary (cyan)"),
@@ -196,7 +199,7 @@ def main():
         str(out / "review.mp4"),
     ]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE) as pipe:
-        for t, im, _ in frames(args.video, 10):
+        for t, im, _ in frames(video, 10):
             if t in by_time:
                 view = draw(im, by_time[t], result)
             else:

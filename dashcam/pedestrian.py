@@ -60,7 +60,7 @@ def crossing(frame, person, *, profile=False):
     return bars, [min(band), max(band)] if bars else []
 
 
-def detect(src):
+def detect(src, on_tracks=None):
     model = Detector(yaml.safe_load(Path("configs/baseline.yaml").read_text()))
     model.reset()
     tracker = PaintTracker()
@@ -81,7 +81,10 @@ def detect(src):
             .numpy()
         )
         objects = {}
-        for row in model.track(boxes).tolist():
+        tracked = model.track(boxes).tolist()
+        if on_tracks is not None:
+            on_tracks(t, frame, tracked)
+        for row in tracked:
             a, b, x, y, k, s, c, _ = row
             if s < 0.25 or c not in (0, 2, 5, 7):
                 continue
@@ -323,12 +326,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args()
+    run(parser.parse_args())
+
+
+def run(args, on_tracks=None):
     src = args.input.resolve()
     if not src.is_file():
         raise ValueError("Select a local file")
     args.out.mkdir(parents=True, exist_ok=False)
-    rows = detect(src)
+    rows = detect(src, on_tracks)
     events = screen(rows, candidates(rows))
     save(
         args.out / "review.json",

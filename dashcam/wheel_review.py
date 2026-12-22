@@ -106,12 +106,16 @@ def review(src, out, groups, *, paired=False):
         raise ValueError("Review export failed")
 
 
-def analyze(args):
+def analyze(args, *, pair_out=None):
     src = args.input.expanduser().resolve()
     if not src.is_file():
         raise ValueError("Select a single local recording")
     cfg = yaml.safe_load(args.config.read_text())
     opts = cfg["wheel"]
+    hits = []
+    if pair_out:
+        pair_out.mkdir(parents=True, exist_ok=False)
+        shutil.copyfile(args.config, pair_out / "config.yaml")
     info = scan(src)
     model = Detector(cfg)
     model.reset()
@@ -128,12 +132,17 @@ def analyze(args):
             epoch += 1
         last = t
         count += 1
-        for a, b, u, v, k, score, cls, _ in model.track(model.detect(frame)):
+        boxes = model.detect(frame)
+        if pair_out:
+            hits.extend(pair_hits(frame, boxes, cfg, t, count - 1))
+        for a, b, u, v, k, score, cls, _ in model.track(boxes):
             if int(cls) != 2 or score < cfg["event"]["min_score"]:
                 continue
             for obs in inspect_car(frame, (a, b, u, v), opts):
                 obs.update(time_s=t, track=f"{epoch + 1}-{int(k)}")
                 observations.append(obs)
+    if pair_out:
+        write_pairs(src, pair_out, hits, count, cfg)
     groups = episodes(observations, opts)
     summary = []
     for group in groups:
@@ -235,7 +244,6 @@ def draw_pair(frame, obs, t):
 
 
 def analyze_pair(args):
-    from .straddle import candidates, straddle
 
     src = args.input.expanduser().resolve()
     if not src.is_file():
@@ -250,13 +258,24 @@ def analyze_pair(args):
     for t, frame, _ in frames(src):
         count += 1
         boxes = model.detect(frame)
-        for box, score, cls in zip(boxes.xyxy, boxes.conf, boxes.cls, strict=True):
-            if int(cls) != 2 or score < cfg["event"]["min_score"]:
-                continue
+        hits.extend(pair_hits(frame, boxes, cfg, t, count - 1))
+    write_pairs(src, out, hits, count, cfg)
+
+
+def pair_hits(frame, boxes, cfg, t, index):
+    from .straddle import straddle
+
+    for box, score, cls in zip(boxes.xyxy, boxes.conf, boxes.cls, strict=True):
+        if int(cls) == 2 and score >= cfg["event"]["min_score"]:
             hit = straddle(frame, box, cfg["wheel"])
             if hit:
-                hit.update(time_s=t, frame_index=count - 1)
-                hits.append(hit)
+                hit.update(time_s=t, frame_index=index)
+                yield hit
+
+
+def write_pairs(src, out, hits, count, cfg):
+    from .straddle import candidates
+
     events = candidates(hits, cfg["wheel"]["max_gap"])
     save(
         out / "straddle.json",

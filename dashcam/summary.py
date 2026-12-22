@@ -76,7 +76,15 @@ def evidence(frame, obs, hit):
 
 
 def build(
-    src, out, *, pedestrian=None, regions=None, lines=None, wheel=None, straddle=None
+    src,
+    out,
+    *,
+    pedestrian=None,
+    regions=None,
+    lines=None,
+    wheel=None,
+    straddle=None,
+    unified=None,
 ):
     digest = checksum(src)
     items = []
@@ -126,6 +134,9 @@ def build(
                 e["settled_s"] - row["offset"],
                 lines / e.get("clip", "report.md"),
                 e.get("reason", ""),
+                "manual"
+                if unified and (e.get("uncertain") or e.get("layout_uncertain"))
+                else "candidate",
             )
     if wheel:
         for e in read(wheel, "wheel.json", "sha256")["candidates"]:
@@ -222,7 +233,13 @@ def build(
             )
     if not reports:
         raise ValueError("Select at least one completed detector run")
-    out.mkdir(parents=True, exist_ok=False)
+    if unified is None:
+        out.mkdir(parents=True, exist_ok=False)
+    else:
+        if unified["source_sha256"] != digest:
+            raise ValueError("Recording changed during analysis")
+        items.extend(unified["events"])
+        reports.extend(unified["reports"])
     if stills:
         observations = dict(data["detections"])
         for t, frame, _ in frames(src, 10):
@@ -238,6 +255,11 @@ def build(
             "source_sha256": digest,
             "recording": src.name,
             "items": items,
+            **(
+                {"plates": unified["plates"], "coverage": unified["coverage"]}
+                if unified
+                else {}
+            ),
             "checks": checks,
             "reports": reports,
         },
@@ -248,21 +270,65 @@ def build(
         "Only the linked detector runs are included. Multiple signals can describe one event. Image estimates require review.",
         "",
     ]
-    for status, title in (
-        ("candidate", "Review candidates"),
-        ("manual", "Manual checks without clearance measurements"),
-    ):
-        text.extend(["## " + title, ""])
-        matches = [e for e in items if e["status"] == status]
-        if not matches:
-            text.append("None from the included runs.")
-        for e in matches:
+    if unified:
+        text.extend(
+            [
+                "## Coverage",
+                "",
+                *["- " + s for s in unified["coverage"]],
+                "",
+                "## Plate candidates",
+                "",
+            ]
+        )
+        for track, plate in unified["plates"].items():
+            readings = []
+            for key, label in (("votes", "rear"), ("angled_votes", "angled")):
+                if plate.get(key):
+                    counts = ", ".join(f"{s} × {n}" for s, n in plate[key].items())
+                    readings.append(f"{label} readings: {counts}")
             text.append(
-                f"- [{e['start']:.2f}–{e['end']:.2f} s · {e['kind'].replace('_', ' ')}]({e['evidence']}) · {e['detail']}"
+                f"- Car {track} · **{plate['candidate'] or 'unresolved'}** · "
+                + " · ".join(readings)
+            )
+        if not unified["plates"]:
+            text.append("No usable readings.")
+        text.extend(
+            [
+                "",
+                "## Timeline",
+                "",
+                "Times are relative to the recording. Each row is a separate observation.",
+                "",
+            ]
+        )
+        if not items:
+            text.append("No review events found.")
+        for event in items:
+            text.append(
+                f"- {event['start']:.2f}–{event['end']:.2f} s · **{event['status']}** · [{event['kind'].replace('_', ' ')}]({event['evidence']}) · {event['detail']}"
             )
         text.append("")
+    else:
+        for status, title in (
+            ("candidate", "Review candidates"),
+            ("manual", "Manual checks without clearance measurements"),
+        ):
+            text.extend(["## " + title, ""])
+            matches = [e for e in items if e["status"] == status]
+            if not matches:
+                text.append("None from the included runs.")
+            for e in matches:
+                text.append(
+                    f"- [{e['start']:.2f}–{e['end']:.2f} s · {e['kind'].replace('_', ' ')}]({e['evidence']}) · {e['detail']}"
+                )
+            text.append("")
     text.extend(
-        ["## Detector reports", ""] + [f"- [{r.split('/')[-2]}]({r})" for r in reports]
+        ["## Detector reports", ""]
+        + [
+            f"- [{r.rsplit('/', 1)[0] if unified else r.split('/')[-2]}]({r})"
+            for r in reports
+        ]
     )
     (out / "report.md").write_text("\n".join(text) + "\n")
     return items
