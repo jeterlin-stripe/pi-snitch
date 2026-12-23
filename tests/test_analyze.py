@@ -38,8 +38,8 @@ class NoDetections:
         return np.empty((0, 8))
 
 
-@pytest.mark.parametrize("masks", [False, True])
-def test_unified_generated_video(tmp_path, monkeypatch, masks):
+@pytest.mark.parametrize(("masks", "lanes"), [(False, False), (True, True)])
+def test_unified_generated_video(tmp_path, monkeypatch, masks, lanes):
     if masks:
 
         class MaskModel:
@@ -60,13 +60,16 @@ def test_unified_generated_video(tmp_path, monkeypatch, masks):
         monkeypatch.setattr(module, "Detector", lambda cfg, m=model: m)
     baseline = Path("configs/baseline.yaml")
     saved = baseline.read_bytes()
-    assert analyze.analyze_recording(src, out, ocr=False, masks=masks) == []
+    assert (
+        analyze.analyze_recording(src, out, ocr=False, masks=masks, lanes=lanes) == []
+    )
     assert [m.calls for m in models] == [10, 10, 20]
     assert baseline.read_bytes() == saved
     assert yaml.safe_load((out / "config.yaml").read_text())["event"]["lane_changes"]
     result = json.loads((out / "summary.json").read_text())
     assert result["source_sha256"] == checksum(src)
-    assert len(result["reports"]) == 4 + int(masks)
+    assert len(result["reports"]) == 4 + int(masks) + int(lanes)
+    assert ("lanes/report.md" in result["reports"]) == lanes
     assert all((out / link).exists() for link in result["reports"])
     assert len((out / "tracks.jsonl").read_text().splitlines()) == 10
     assert "No review events found" in (out / "report.md").read_text()

@@ -18,6 +18,15 @@ def main():
         action="store_true",
         help="Include optional local crosswalk segmentation",
     )
+    analyze.add_argument(
+        "--lanes", action="store_true", help="Include experimental lane preview"
+    )
+    lanes = sub.add_parser("lanes", help="Preview lane markings and possible lanes")
+    lanes.add_argument("--input", type=Path, required=True)
+    lanes.add_argument("--out", type=Path, required=True)
+    lanes.add_argument(
+        "--analysis", type=Path, help="Existing analyze folder for vehicle tracks"
+    )
     regress = sub.add_parser(
         "regress", help="Check local recordings against expected timeline events"
     )
@@ -74,6 +83,13 @@ def main():
                 ),
             )
     a = p.parse_args()
+    if a.cmd == "lanes":
+        from .lane_preview import run
+
+        try:
+            return run(a.input, a.out, a.analysis)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            p.error(str(exc))
     if a.cmd == "regress":
         from .regression import run
 
@@ -84,7 +100,9 @@ def main():
     if a.cmd == "analyze":
         from .analyze import analyze_recording
 
-        return analyze_recording(a.input, a.out, ocr=not a.no_ocr, masks=a.masks)
+        return analyze_recording(
+            a.input, a.out, ocr=not a.no_ocr, masks=a.masks, lanes=a.lanes
+        )
     if a.cmd == "wheel":
         if a.between:
             from .wheel_review import analyze_pair

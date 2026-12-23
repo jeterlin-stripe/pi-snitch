@@ -44,6 +44,27 @@ The baseline replay handles centerlines and lane changes. A second, higher-resol
 
 For long drives the full workflow can be slow and generate large local reports. Use the individual workflows below for selected checks, independent labeling or evaluation.
 
+### Experimental lane preview
+
+Add `--lanes` to `analyze` to create `lanes/report.md` using the shared 10 Hz pass. For an existing analysis, replay just the lane detector into a new folder.
+
+```sh
+python -m dashcam lanes --input data/raw/example.mp4 --analysis runs/review --out runs/lane-preview
+```
+
+The standalone command checks the recording hash and every track timestamp. Omitting `--analysis` skips object masking and vehicle assignment. Objects can then obscure or imitate paint. Neither mode changes alerts.
+
+Open `report.md` for the annotated `preview.mp4` and frame counts in `coverage.json`. The preview plays at ten samples per second even across gaps. Use `time_s` in `lanes.jsonl` for source time. Points are fractions of upright image width and height from the top left. Boundary IDs are local to the preview. Lane IDs combine the left and right boundary IDs. The keys in `vehicle_lanes` refer to shared track IDs.
+
+- The detector searches from 48% to 94% of image height at 960 × 540. It samples every second row, compensates white paint for pavement color and fits straight lines to bright runs 2–36 pixels wide. A fit needs 14 rows spanning at least 8.5% of image height. Pairing needs two distinct centers in at least 12 common rows spanning 9% of image height.
+- Overlay strokes show fitted spans, including gaps. Letters describe stripes from left to right. S requires one substantial run with at least 85% coverage across 18% or more of image height. D requires two runs of at least six samples with at least 16 pixels between their endpoints and no tracked obstruction in the gap. A question mark means insufficient evidence. Shadows, worn paint and short visible sections of dashes can mislead these tests.
+- A repeated fit (`confirmed`) needs matching color and stripe count within 0.30 seconds. Matching allows less than 4.5% of image width in residual horizontal displacement after estimated background motion. Sample gaps over 0.25 seconds reset tracking. Hidden boundaries are omitted from the current paint records. Repeated patterns can suggest same-direction (white) or opposing (yellow) traffic for a single dashed stripe or a pair containing a solid stripe. A single solid white line leaves the road edge unresolved. These hints cannot determine passing restrictions, turning paths or lane use.
+- Blue polygons show where adjacent repeated fits overlap and diverge toward the camera. The shared vertical span must reach 8% of image height and the projected width at the scan bottom must be 18–95% of image width. Green dots show car, truck or bus box bottom centers inside exactly one polygon, more than 8% of its local width from either side. Other assignments are null.
+- Pink polygons and a `~` label indicate a projection from the last two-sided fit. A visible side must overlap the old span by at least 4% of image height. Horizontal displacements at the visible endpoints must agree within 2.5% of image width. Their median must be within 2.5% of accumulated background motion and at most 8% of image width. A competing stripe within the span, loss of both sides or a timestamp reset cancels the projection. A missing boundary from a recent lane blocks merging across its projected position for up to 0.30 seconds. Longer gaps can still cause merged lanes.
+- Projections expire 0.30 seconds after the original fit. They never refresh one another or add paint evidence. In `lanes.jsonl`, check `estimated`, `age_s` and `missing_ids` on the lane referenced by each assignment. Both IDs may remain visible when the shared span shrinks. The assignment margin doubles to 16% for projections. The `estimated` and `estimated_assignments` frame counts in `coverage.json` are included in the lane and assignment totals.
+
+Curves, intersections, parked vehicles and incomplete markings can leave very little usable coverage. A changed lane ID alone cannot establish a maneuver.
+
 ### Vehicle reports
 
 `analyze` links each matched vehicle to a page under `vehicles/`. A label such as `V4.2` means a group starting at the second segment of shared track 4 in this recording. Labels cannot identify vehicles across recordings. In `summary.json`, each vehicle lists its recording-relative interval, report path and zero-based indices into `items`. Each item retains the detector, status and evidence. A null `vehicle_id` leaves the item unassigned. Grouping adds no alerts and does not infer that a flash belongs to a particular maneuver.

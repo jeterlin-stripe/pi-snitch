@@ -4,6 +4,7 @@ import json
 import shutil
 from argparse import Namespace
 from collections import Counter, defaultdict
+from contextlib import nullcontext
 from pathlib import Path
 
 import cv2 as cv
@@ -13,6 +14,7 @@ import yaml
 from . import oblique, pedestrian, summary, wheel_review
 from .amber import amber_runs, patch
 from .lane_pass import crossings, stripes
+from .lane_preview import preview
 from .media import inspect, save
 from .model import checksum
 from .plate import consensus, read_rear
@@ -161,7 +163,7 @@ def car_reports(src, out, cars, unified):
             )
 
 
-def analyze_recording(src, out, *, ocr=True, masks=False):
+def analyze_recording(src, out, *, ocr=True, masks=False, lanes=False):
     src = src.expanduser().resolve()
     out = out.expanduser().absolute()
     if not src.is_file():
@@ -218,11 +220,19 @@ def analyze_recording(src, out, *, ocr=True, masks=False):
     )
     print("Tracking vehicles and pedestrians", flush=True)
     cars = Cars(ocr)
-    with (out / "tracks.jsonl").open("x") as cache:
+    if lanes:
+        coverage.append("Experimental lane fits · 10 Hz preview only.")
+        unified["reports"].append("lanes/report.md")
+    with (
+        (out / "tracks.jsonl").open("x") as cache,
+        preview(out / "lanes", digest) if lanes else nullcontext() as lane_observer,
+    ):
 
         def observe(t, frame, tracks):
             print(json.dumps([t, tracks]), file=cache)
             cars.observe(t, frame, tracks)
+            if lane_observer:
+                lane_observer(t, frame, tracks)
 
         pedestrian.run(Namespace(input=src, out=runs["pedestrian"]), observe)
     print("Reviewing signals and turns", flush=True)
