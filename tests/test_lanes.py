@@ -5,12 +5,14 @@ import numpy as np
 import pytest
 
 from dashcam.lane_preview import overlay, run
-from dashcam.lanes import LaneMap
+from dashcam.lanes import LaneMap, View, estimate_view
 from dashcam.media import frames
 from dashcam.model import checksum
 
 WHITE = (238, 238, 238)
 YELLOW = (10, 205, 234)
+# road() converges at row 250. A car is about half a lane wide.
+VIEW = View(250 / 540, 0.45)
 
 
 def road(*marks):
@@ -26,7 +28,7 @@ def road(*marks):
 
 
 def repeat(frame, tracks=()):
-    model = LaneMap()
+    model = LaneMap(VIEW)
     first = model.update(0, frame, tracks)
     assert not first["lanes"]
     assert all(b["relation_hint"] == "unknown" for b in first["boundaries"])
@@ -74,7 +76,7 @@ def test_nearby_cars_and_unassigned():
 def test_hidden_paint_and_missing_frames():
     frame = road((480, WHITE, False))
     tracks = [[430, 350, 530, 410, 1, 0.9, 2]]
-    model = LaneMap()
+    model = LaneMap(VIEW)
     model.update(0, frame)
     (mark,) = model.update(0.1, frame, tracks)["boundaries"]
     assert mark["stripes"][0]["pattern"] == "unknown"
@@ -94,11 +96,21 @@ def test_crosswalk_and_color_cast():
     assert repeat(tinted)["boundaries"][0]["color"] == "white"
 
 
+def traffic(bottoms=(300, 330, 380, 440), horizon=250, tilt=0.0):
+    """Cars of one size beside the road, narrower toward the horizon."""
+    cars = []
+    for i, y in enumerate(bottoms):
+        w = VIEW.car * 960 / 540 * (y - horizon) * (1 + tilt * (-1) ** i)
+        l = 20 if i % 2 else 940 - w
+        cars.append([l, y - 0.9 * w, l + w, y, i, 0.9, 2])
+    return cars
+
+
 def test_preview_track_alignment(tmp_path):
     src = tmp_path / "road.mp4"
     video = cv.VideoWriter(str(src), cv.VideoWriter_fourcc(*"mp4v"), 20, (960, 540))
-    for _ in range(10):
-        video.write(road((100, WHITE, False), (870, WHITE, False)))
+    for _ in range(20):
+        video.write(road((280, WHITE, False), (680, WHITE, False)))
     video.release()
     out = tmp_path / "result"
     summary = tmp_path / "summary.json"
@@ -111,19 +123,26 @@ def test_preview_track_alignment(tmp_path):
     with pytest.raises(ValueError, match="timestamps"):
         run(src, tmp_path / "shifted", tmp_path)
     stamps = [t for t, _, _ in frames(src, 10)]
-    cache.write_text("".join(json.dumps([t, []]) + "\n" for t in stamps))
+    cache.write_text("".join(json.dumps([t, traffic()]) + "\n" for t in stamps))
     run(src, out, tmp_path)
     assert [
         json.loads(line)["time_s"]
         for line in (out / "lanes.jsonl").read_text().splitlines()
     ] == stamps
-    assert json.loads((out / "coverage.json").read_text())["frames"]["lanes"] == 4
+    coverage = json.loads((out / "coverage.json").read_text())
+    assert coverage["frames"]["lanes"] == 9
+    assert coverage["view"]["horizon"] == pytest.approx(VIEW.horizon, abs=0.002)
+    run(src, tmp_path / "paint")
+    paint = json.loads((tmp_path / "paint" / "coverage.json").read_text())
+    assert paint["view"] is None and not paint["frames"]["lanes"]
+    assert paint["frames"]["boundaries"] == 9
+    assert "Lane detection was off" in (tmp_path / "paint" / "report.md").read_text()
     with pytest.raises(FileExistsError):
         run(src, out)
 
 
 def established(frame):
-    model = LaneMap()
+    model = LaneMap(VIEW)
     model.update(0, frame)
     assert model.update(0.1, frame)["lanes"]
     return model
@@ -162,11 +181,11 @@ def test_missing_divider_does_not_merge_adjacent_lanes():
 
 
 def test_projection_requires_consistent_current_evidence(monkeypatch):
-    frame = road((100, WHITE, False), (870, WHITE, False))
-    left = road((100, WHITE, False))
+    frame = road((280, WHITE, False), (680, WHITE, False))
+    left = road((280, WHITE, False))
     assert not established(frame).update(0.2, road())["lanes"]
     assert not established(frame).update(0.6, left)["lanes"]
-    divider = road((100, WHITE, False), (480, WHITE, True))
+    divider = road((280, WHITE, False), (480, WHITE, True))
     assert not established(frame).update(0.2, divider)["lanes"]
     model = established(frame)
     monkeypatch.setattr("dashcam.lanes._shift", lambda a, b: 0.035)
@@ -175,18 +194,66 @@ def test_projection_requires_consistent_current_evidence(monkeypatch):
     moved = cv.warpAffine(left, np.float32([[1, 0, 34], [0, 1, 0]]), (960, 540))
     (lane,) = model.update(0.2, moved)["lanes"]
     assert lane["estimated"]
-    assert lane["polygon"][3][0] == pytest.approx(0.135, abs=0.01)
+    assert lane["polygon"][3][0] == pytest.approx(0.325, abs=0.01)
 
 
 @pytest.mark.parametrize("x", [420, 480, 520])
 def test_faint_mark_inside_lane_does_not_replace_it(x):
-    frame = road((100, WHITE, False), (870, WHITE, False))
+    frame = road((280, WHITE, False), (680, WHITE, False))
     model = established(frame)
     marked = frame.copy()
     a, b = [(round(480 + (x - 480) * (y - 250) / 250), y) for y in (300, 345)]
     cv.line(marked, a, b, WHITE, 1)
-    track = [[300, 355, 370, 440, 5, 0.9, 2]]
+    track = [[430, 355, 530, 440, 5, 0.9, 2]]
     for t, view in [(0.2, marked), (0.3, marked), (0.4, frame)]:
         row = model.update(t, view, track)
         assert [(l["id"], l["estimated"]) for l in row["lanes"]] == [("1-2", False)]
         assert row["vehicle_lanes"] == {"5": "1-2"}
+
+
+def test_horizon_from_cars():
+    samples = [[i / 10, traffic()] for i in range(10)]
+    view = estimate_view(samples, 960, 540)
+    assert view.horizon == pytest.approx(VIEW.horizon, abs=0.002)
+    assert view.car == pytest.approx(VIEW.car, rel=0.01)
+    # Too little evidence, one repeated pair, or cars that disagree.
+    assert estimate_view([], 960, 540) is None
+    assert estimate_view(samples[:3], 960, 540) is None
+    pair = [[i / 10, traffic((300, 440))] for i in range(60)]
+    assert estimate_view(pair, 960, 540) is None
+    mixed = [[i / 10, traffic(tilt=0.35 * (-1) ** i)] for i in range(20)]
+    assert estimate_view(mixed, 960, 540) is None
+
+
+def test_lane_needs_a_matching_horizon_and_width():
+    frame = road((280, WHITE, False), (680, WHITE, False))
+    for view, found in [
+        (VIEW, True),
+        (None, False),
+        (View(VIEW.horizon - 0.12, VIEW.car), False),
+        (View(VIEW.horizon + 0.12, VIEW.car), False),
+        (View(VIEW.horizon, VIEW.car * 2), False),
+        (View(VIEW.horizon, VIEW.car / 2), False),
+    ]:
+        model = LaneMap(view)
+        model.update(0, frame)
+        row = model.update(0.1, frame)
+        assert len(row["boundaries"]) == 2
+        assert bool(row["lanes"]) == found
+
+
+def stray(frame, a, b):
+    frame = frame.copy()
+    cv.line(frame, a, b, WHITE, 5)
+    return frame
+
+
+def test_stray_line_does_not_block_a_lane_but_a_divider_does():
+    lane = road((280, WHITE, False), (680, WHITE, False))
+    row = repeat(stray(lane, (430, 340), (540, 470)))
+    assert len(row["boundaries"]) == 3
+    assert [l["id"] for l in row["lanes"]] == ["1-3"]
+    # Two narrow lanes must not become one, even if neither passes on its own.
+    row = repeat(road((280, WHITE, False), (480, WHITE, True), (680, WHITE, False)))
+    assert len(row["boundaries"]) == 3
+    assert not row["lanes"]

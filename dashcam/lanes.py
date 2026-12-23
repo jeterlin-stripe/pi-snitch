@@ -1,12 +1,49 @@
 """Experimental longitudinal road markings in upright, normalized image coordinates."""
 
 import itertools
+from collections import Counter
 from dataclasses import dataclass
 
 import cv2 as cv
 import numpy as np
 
 W, H = 960, 540
+
+
+@dataclass
+class View:
+    """Horizon height, and car width per unit of image height below it."""
+
+    horizon: float
+    car: float
+
+
+def estimate_view(samples, width, height):
+    """Estimate the horizon from pairs of cars in the same frame.
+
+    Cars of similar size on a flat road get narrower in proportion to their
+    distance below the horizon. Return None when the pairs are few or disagree.
+    """
+    found = []
+    pairs = Counter()
+    for _, tracks in samples:
+        cars = []
+        for z in tracks:
+            l, r, y = z[0] / width, z[2] / width, z[3] / height
+            shape = (z[2] - z[0]) / max(1, z[3] - z[1])
+            # Skip cropped boxes and wide side views.
+            if z[6] == 2 and l > 0.01 and r < 0.99 and y < 0.93 and 0.5 < shape < 1.7:
+                cars.append((r - l, y, int(z[4])))
+        for (w, y, i), (v, b, j) in itertools.combinations(cars, 2):
+            if max(w, v) > 1.6 * min(w, v) and (w - v) * (y - b) > 0:
+                found.append(((w * b - v * y) / (w - v), (w - v) / (y - b)))
+                pairs[tuple(sorted((i, j)))] += 1
+    if len(found) < 30 or len(pairs) < 3:
+        return None
+    low, horizon, high = np.percentile([h for h, _ in found], [25, 50, 75])
+    if high - low > 0.06 or not 0.05 <= horizon <= 0.75:
+        return None
+    return View(float(horizon), float(np.median([s for _, s in found])))
 
 
 @dataclass
@@ -254,8 +291,8 @@ def _shift(previous, current):
     return float(np.median(dx) / current.shape[1]) if len(dx) >= 8 else 0.0
 
 
-def _corridor(left, right, bottom):
-    """Require adjacent boundaries to diverge from a plausible vanishing point."""
+def _corridor(left, right, bottom, view):
+    """Require boundaries to meet at the horizon, one plausible lane apart."""
     lo = max(left.extent[0], right.extent[0])
     hi = min(left.extent[1], right.extent[1])
     if hi - lo < 0.08:
@@ -263,16 +300,19 @@ def _corridor(left, right, bottom):
     a = right.x(lo) - left.x(lo)
     b = right.x(hi) - left.x(hi)
     width = right.x(bottom) - left.x(bottom)
-    if a <= 0 or b - a < 0.04 or not 0.18 <= width <= 0.95:
+    if a <= 0 or b - a < 0.04:
         return None
     vanish = lo - a * (hi - lo) / (b - a)
-    if not (0.22 <= vanish <= 0.66 and 0.12 <= left.x(vanish) <= 0.88):
+    if abs(vanish - view.horizon) > 0.06 or not 0.12 <= left.x(vanish) <= 0.88:
+        return None
+    if not 1.3 <= width / (view.car * (bottom - view.horizon)) <= 2.5:
         return None
     return {
         "id": f"{left.number}-{right.number}",
         "estimated": False,
         "left": left.number,
         "right": right.number,
+        "vanishing_point": [round(left.x(vanish), 6), round(vanish, 6)],
         "polygon": [
             [round(s.x(y), 6), y]
             for s, y in ((left, lo), (right, lo), (right, hi), (left, hi))
@@ -326,10 +366,13 @@ def _bridge(lane, current, dx, age):
 
 
 class LaneMap:
-    def __init__(self, horizon=0.48, bottom=0.94):
+    def __init__(self, view=None, bottom=0.94):
+        # Without a horizon estimate, report paint but never a lane.
+        self.view = view
+        # Start just below the horizon to leave out buildings and poles.
+        self.horizon = horizon = view.horizon + 0.03 if view else 0.48
         if not 0 < horizon < bottom <= 1 or bottom - horizon < 0.15:
             raise ValueError("Invalid lane scan region")
-        self.horizon = horizon
         self.bottom = bottom
         self.previous = None
         self.time = None
@@ -398,13 +441,18 @@ class LaneMap:
             if last != t and k in self.dividers
         ]
         lanes = []
-        for l, r in itertools.pairwise(current):
+        for (i, l), (j, r) in itertools.combinations(enumerate(current), 2):
+            if self.view is None or min(l.hits, r.hits) < 2:
+                continue
             if any(l.x(self.bottom) < x < r.x(self.bottom) for x in hidden):
                 continue
-            if min(l.hits, r.hits) < 2:
+            lane = _corridor(l, r, self.bottom, self.view)
+            if not lane:
                 continue
-            lane = _corridor(l, r, self.bottom)
-            if lane:
+            # Any divider in between would share the vanishing point, even a
+            # tentative one. Only marks that clearly miss it can be ignored.
+            x, y = lane["vanishing_point"]
+            if all(abs(mark.x(y) - x) > 0.08 for mark in current[i + 1 : j]):
                 lanes.append(lane)
                 self.dividers[l.number] = self.dividers[r.number] = t
         observed = {lane["id"]: (t, lane, 0.0) for lane in lanes}
