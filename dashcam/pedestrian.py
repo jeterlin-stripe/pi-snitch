@@ -9,6 +9,7 @@ import cv2 as cv
 import numpy as np
 import yaml
 
+from . import distant
 from .media import frames, save, scan
 from .model import Detector, checksum
 from .paint import PaintTracker, axis, draw_paint
@@ -60,7 +61,7 @@ def crossing(frame, person, *, profile=False):
     return bars, [min(band), max(band)] if bars else []
 
 
-def detect(src, on_tracks=None):
+def detect(src, on_tracks=None, detail=None):
     model = Detector(yaml.safe_load(Path("configs/baseline.yaml").read_text()))
     model.reset()
     tracker = PaintTracker()
@@ -101,6 +102,8 @@ def detect(src, on_tracks=None):
                 "band": band,
             }
         tracker.update(t, frame, objects)
+        if detail is not None:
+            detail.append((t, *distant.observe(model, frame, objects)))
         rows.append((t, objects))
     return rows
 
@@ -217,6 +220,12 @@ def render(src, out, rows, event):
         "yuv420p",
         str(out),
     ]
+    if "crop_people" in event:
+        people = {float(t): box for t, box in event["crop_people"].items()}
+        cars = {float(t): box for t, box in event["crop_vehicle"].items()}
+        anchor = people[end]
+    else:
+        anchor = next(o[event["person_after"]]["box"] for sec, o in rows if sec == end)
     count = 0
     with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
         for (t, obs), (actual, frame, _) in zip(rows, frames(src, 10), strict=True):
@@ -226,15 +235,18 @@ def render(src, out, rows, event):
                 continue
             panel = np.full((840, 1440, 3), (29, 22, 17), np.uint8)
             h, w = frame.shape[:2]
-            p = (
-                obs.get(event["person_before"] if t <= start else event["person_after"])
-                if not gap or not start < t < end
-                else None
-            )
-            v = obs.get(event["vehicle"])
-            anchor = next(
-                o[event["person_after"]]["box"] for sec, o in rows if sec == end
-            )
+            if "crop_people" in event:
+                p = {"box": people[t]} if t in people else None
+                v = {"box": cars[t]} if t in cars else None
+            else:
+                p = (
+                    obs.get(
+                        event["person_before"] if t <= start else event["person_after"]
+                    )
+                    if not gap or not start < t < end
+                    else None
+                )
+                v = obs.get(event["vehicle"])
             size = min(w // 3, h)
             x0 = int(
                 np.clip(
@@ -292,6 +304,17 @@ def render(src, out, rows, event):
                     (45, 45, 255),
                     3,
                 )
+            if "crop_people" in event and p:
+                x = round(mid(p["box"]) - x0)
+                y = max(12, p["box"][1] - y0 - 38)
+                cv.arrowedLine(
+                    crop,
+                    (x, y),
+                    (x + event["direction"] * 55, y),
+                    (90, 255, 90),
+                    3,
+                    tipLength=0.3,
+                )
             panel[438:838, 320:1120] = cv.resize(crop, (800, 400))
             title = (
                 "Visibility gap"
@@ -300,6 +323,11 @@ def render(src, out, rows, event):
                 if p
                 else "Context"
             )
+            if "crop_people" in event and p:
+                travel = "left to right" if event["direction"] > 0 else "right to left"
+                title = f"Image motion: {travel}"
+                if t > end and event["separating"]:
+                    title += " / vehicle behind"
             if m:
                 title = f"{m.get('paint_source', 'direct').title()} est. {m['intervals']:.2f} stripe intervals   /   Red = 3 intervals"
             cv.putText(
@@ -334,8 +362,10 @@ def run(args, on_tracks=None):
     if not src.is_file():
         raise ValueError("Select a local file")
     args.out.mkdir(parents=True, exist_ok=False)
-    rows = detect(src, on_tracks)
+    detail = []
+    rows = detect(src, on_tracks, detail)
     events = screen(rows, candidates(rows))
+    events.extend(distant.gaps(detail))
     save(
         args.out / "review.json",
         {
@@ -348,7 +378,7 @@ def run(args, on_tracks=None):
     report = [
         "# 未禮讓行人 · Pedestrian review",
         "",
-        f"{len(events)} candidate(s) in {len(rows)} samples at 10 Hz.",
+        f"{sum(not e.get('separating') for e in events)} review event(s) and {sum(bool(e.get('separating')) for e in events)} observation(s) in {len(rows)} samples at 10 Hz.",
         "",
         "Green marks a detected person, orange the vehicle and cyan a possible zebra crossing. Dashed pink marks tracked paint. Red spans three local stripe intervals. A visibility gap has no measured distance. Matching across a gap is estimated. Image overlap cannot establish physical distance, identity or failure to yield.",
         "",
@@ -373,6 +403,8 @@ def run(args, on_tracks=None):
         )
     for i, event in enumerate(events, 1):
         render(src, args.out / f"review-{i}.mp4", rows, event)
+        if "crop_people" in event:
+            report.append("- Central crop · " + distant.describe(event))
         if "best" in event:
             m = event["best"]
             report.append(

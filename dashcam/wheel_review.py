@@ -139,7 +139,11 @@ def analyze(args, *, pair_out=None):
             if int(cls) != 2 or score < cfg["event"]["min_score"]:
                 continue
             for obs in inspect_car(frame, (a, b, u, v), opts):
-                obs.update(time_s=t, track=f"{epoch + 1}-{int(k)}")
+                obs.update(
+                    time_s=t,
+                    track=f"{epoch + 1}-{int(k)}",
+                    box=list(map(float, (a, b, u, v))),
+                )
                 observations.append(obs)
     if pair_out:
         write_pairs(src, pair_out, hits, count, cfg)

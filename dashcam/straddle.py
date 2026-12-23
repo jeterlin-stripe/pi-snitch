@@ -33,6 +33,31 @@ def wheel_pairs(gray, box, dark):
             yield left, right, y
 
 
+def distinct_stripes(gray, stripes):
+    """Check full-width grayscale rows from the first to last visible stripe row."""
+    lines = np.asarray(stripes)
+    first, last = lines[0, :, 1].astype(int)
+    rows = np.arange(first, last + 1)
+    left, right = (np.interp(rows, line[:, 1], line[:, 0]) for line in lines)
+    spacing = right - left
+
+    def sample(offset):
+        x = np.rint(left + offset * spacing).astype(int)
+        return gray[rows - first, x].astype(float)
+
+    # Sample half a stripe spacing beyond each center. A wide solid marking
+    # can produce two bright edges in the mask but has no dark center gap.
+    if (
+        np.any(spacing <= 0)
+        or np.any(left - 0.5 * spacing < 0)
+        or np.any(right + 0.5 * spacing > gray.shape[1] - 1)
+    ):
+        return False
+    paint_level = np.minimum(sample(0), sample(1))
+    background = np.maximum.reduce([sample(-0.5), sample(0.5), sample(1.5)])
+    return np.mean(paint_level - background >= 22) >= 0.75
+
+
 def straddle(frame, box, cfg):
     l, t, r, b = map(int, box)
     w, h = r - l, b - t
@@ -67,9 +92,15 @@ def straddle(frame, box, cfg):
         if not result:
             continue
         for line in result["stripes"]:
-            for p in line:
-                p[0] += l
-                p[1] += top
+            for point in line:
+                point[0] += l
+                point[1] += top
+        # Slanted stripes can leave the vehicle crop below the wheels.
+        # Check the selected fit against the full width of the visible road.
+        first, last = result["stripes"][0]
+        road = cv.cvtColor(frame[first[1] : last[1] + 1], cv.COLOR_BGR2GRAY)
+        if not distinct_stripes(road, result["stripes"]):
+            return None
         result.update(
             wheels=[[l + a, l + z, y + top] for a, z in (left, right)],
             box=[l, t, r, b],

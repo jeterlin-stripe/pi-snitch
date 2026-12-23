@@ -17,6 +17,7 @@ Pi Snitch reviews dashcam footage on your Mac and saves clips of traffic events 
 | [Angled double yellow and white crossings](docs/review-guide.md#angled-crossings) | A stripe pair moving across a side-view vehicle box, with gaps flagged for manual review | Analyze |
 | [Lane change](docs/review-guide.md#review-a-drive) | A vehicle moving into a neighboring lane, with or without signaling | Analyze |
 | [Turn signal use](docs/review-guide.md#turn-signal-screening) | Repeated flashes before and during a lane change | Analyze |
+| [Pedestrian visibility gap](docs/review-guide.md#pedestrian-visibility-review) | A brief loss of visibility, walking direction and whether the vehicle moves away behind the pedestrian | Analyze |
 | [Pedestrian clearance](docs/review-guide.md#pedestrian-visibility-review) | A vehicle passing close to a pedestrian on a crosswalk | Analyze (experimental) |
 | [Right turn from an inner lane](docs/review-guide.md#right-turn-approach-review) | Rightward movement across a possible outer lane near a turn | Analyze (experimental) |
 
@@ -41,5 +42,11 @@ python -m dashcam analyze --input data/raw/example.mp4 --out runs/review
 ```
 
 Open **`runs/review/report.md`** for the event timeline, plate candidates and evidence links. Use a fresh output directory for each recording. Add `--no-ocr` to skip plate recognition or `--masks` to use the optional crosswalk model.
+
+Follow a [vehicle link](docs/review-guide.md#vehicle-reports) to review related events together. Each shared video is linked once on the vehicle page. Matches are estimates within one recording. The timeline explains why uncertain entries remain unassigned.
+
+To check multiple recordings against expected events, create a [private regression manifest](docs/review-guide.md#local-regression-suite) and run `python -m dashcam regress`. The command prints a comparison table and saves a linked report under `runs/`.
+
+With local same-vehicle labels, [check vehicle grouping](docs/review-guide.md#checking-vehicle-identity) separately using `python -m dashcam.identity_review --run runs/trial --out runs/identity-check`. Keep the original reviewed run for comparison.
 
 See the [review guide](docs/review-guide.md) for optional detectors, offline setup checks, testing and evaluation.

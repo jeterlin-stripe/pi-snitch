@@ -9,7 +9,9 @@ from urllib.parse import quote
 import cv2 as cv
 import numpy as np
 
+from . import distant
 from .fusion import combine, groups
+from .identity import Vehicles, write_reports
 from .media import frames, save
 from .model import checksum
 from .paint import axis, draw_paint, foot
@@ -101,10 +103,14 @@ def build(
         reports.append(rel(run / "report.md"))
         return data
 
-    def add(kind, start, end, path, detail="", status="candidate"):
+    def add(
+        kind, start, end, path, detail="", status="candidate", *, detector, **metadata
+    ):
         items.append(
             {
                 "kind": kind,
+                "detector": detector,
+                **metadata,
                 "start": start,
                 "end": end,
                 "evidence": rel(path),
@@ -128,6 +134,26 @@ def build(
         for e in events:
             if e["video_id"] != digest[:20]:
                 continue
+            samples = []
+            if unified and e.get("boxes") and e.get("class") in ("car", "truck", "bus"):
+                w, h = row["width"], row["height"]
+                if row.get("rotation", 0) % 180:
+                    w, h = h, w
+                samples = [
+                    (t - row["offset"], [x * w, y * h, r * w, b * h])
+                    for t, x, y, r, b in e["boxes"]
+                    if e["crossing_s"] - 0.15 <= t <= e["settled_s"] + 0.15
+                ]
+                # Keep the closest bracketing samples only. Another track may
+                # have occupied the same position outside the event.
+                start = e["crossing_s"] - row["offset"]
+                end = e["settled_s"] - row["offset"]
+                samples = [
+                    sample
+                    for i, sample in enumerate(samples)
+                    if (i + 1 == len(samples) or samples[i + 1][0] >= start)
+                    and (i == 0 or samples[i - 1][0] <= end)
+                ]
             add(
                 e.get("kind", "lane_change"),
                 e["crossing_s"] - row["offset"],
@@ -137,24 +163,44 @@ def build(
                 "manual"
                 if unified and (e.get("uncertain") or e.get("layout_uncertain"))
                 else "candidate",
+                detector="lines",
+                detector_track=e.get("track_id"),
+                _samples=samples,
             )
     if wheel:
-        for e in read(wheel, "wheel.json", "sha256")["candidates"]:
+        wheel_data = read(wheel, "wheel.json", "sha256")
+        for e in wheel_data["candidates"]:
             add(
                 "Possible tire overlap",
                 e["start"],
                 e["end"],
                 wheel / "wheel-review.mp4",
                 f"{e['wheel']} wheel · {e['stripe']} stripe",
+                detector="wheel",
+                detector_track=e.get("track"),
+                _samples=[
+                    (obs["time_s"], obs["box"])
+                    for obs in wheel_data.get("observations", [])
+                    if "box" in obs
+                    and e["start"] <= obs["time_s"] <= e["end"]
+                    and all(obs[k] == e[k] for k in ("track", "wheel", "stripe"))
+                ],
             )
     if straddle:
-        for e in read(straddle, "straddle.json", "sha256")["candidates"]:
+        stripe_data = read(straddle, "straddle.json", "sha256")
+        for e in stripe_data["candidates"]:
+            observations = stripe_data.get("observations", [])
+            selected = (
+                [observations[i] for i in e["observation_indices"]] if unified else []
+            )
             add(
                 "Double white straddling",
                 e["start_s"],
                 e["end_s"],
                 straddle / e["image"],
                 f"{len(e['observation_indices'])} observations",
+                detector="straddle",
+                _samples=[(obs["time_s"], obs["box"]) for obs in selected],
             )
     if regions and not pedestrian:
         raise ValueError("Include pedestrian run for mask review")
@@ -165,17 +211,22 @@ def build(
             masks = read(regions, "regions.json")
             checks = combine(data, masks)
 
-        def measured(best, start, end, detail):
+        def measured(best, start, end, detail, detector="pedestrian"):
             path = (
                 out / f"gap-{best['time_s']:.2f}-{best['person']}-{best['vehicle']}.png"
             )
             stills.setdefault(best["time_s"], []).append((best, path))
+            if best.get("direction"):
+                travel = "left to right" if best["direction"] > 0 else "right to left"
+                detail += f" · walking {travel} along the stripes"
             add(
                 "Pedestrian clearance",
                 start,
                 end,
                 path,
                 f"Estimated {best['intervals']:.2f} stripe intervals at {best['time_s']:.2f} s · {detail}",
+                detector=detector,
+                track=best["vehicle"],
             )
 
         for i, e in enumerate(data["candidates"], 1):
@@ -185,8 +236,17 @@ def build(
                     e["before_s"],
                     e["after_s"],
                     pedestrian / f"review-{i}.mp4",
-                    "No measured clearance",
-                    "manual",
+                    distant.describe(e)
+                    if "crop_people" in e and "direction" in e
+                    else "No measured clearance",
+                    "observation" if e.get("separating") else "manual",
+                    detector="crop" if "crop_vehicle" in e else "pedestrian",
+                    track=e.get("vehicle"),
+                    _samples=sorted(
+                        (float(t), box) for t, box in e["crop_vehicle"].items()
+                    )
+                    if "crop_vehicle" in e
+                    else None,
                 )
                 continue
             m = e["best"]
@@ -219,6 +279,7 @@ def build(
                 "shared mask · stripe-relative motion · "
                 + best["paint_source"]
                 + " paint",
+                detector="regions",
             )
         unresolved = [c for c in checks if c["status"] == "review"]
         if unresolved:
@@ -230,6 +291,7 @@ def build(
                 f"{len(unresolved)} track pairs across {len({c['time_s'] for c in unresolved})} samples · "
                 + ", ".join(sorted({c["reason"] for c in unresolved})),
                 "manual",
+                detector="regions",
             )
     if not reports:
         raise ValueError("Select at least one completed detector run")
@@ -249,6 +311,12 @@ def build(
         if stills:
             raise ValueError("Missing source timestamps")
     items.sort(key=lambda e: e["start"])
+    vehicles = {}
+    if unified and (out / "tracks.jsonl").is_file():
+        vehicles = Vehicles.read(out / "tracks.jsonl").group(items, unified["plates"])
+    for item in items:
+        item.pop("_samples", None)
+    links = write_reports(out, vehicles, items)
     save(
         out / "summary.json",
         {
@@ -256,7 +324,11 @@ def build(
             "recording": src.name,
             "items": items,
             **(
-                {"plates": unified["plates"], "coverage": unified["coverage"]}
+                {
+                    "plates": unified["plates"],
+                    "coverage": unified["coverage"],
+                    "vehicles": vehicles,
+                }
                 if unified
                 else {}
             ),
@@ -296,6 +368,7 @@ def build(
         text.extend(
             [
                 "",
+                *links,
                 "## Timeline",
                 "",
                 "Times are relative to the recording. Each row is a separate observation.",
@@ -305,14 +378,22 @@ def build(
         if not items:
             text.append("No review events found.")
         for event in items:
+            vehicle = event.get("vehicle_id")
+            prefix = (
+                f"[{vehicle}]({vehicles[vehicle]['report']})"
+                if vehicle
+                else "Unassigned · "
+                + event.get("association", {}).get("reason", "No shared tracks")
+            )
             text.append(
-                f"- {event['start']:.2f}–{event['end']:.2f} s · **{event['status']}** · [{event['kind'].replace('_', ' ')}]({event['evidence']}) · {event['detail']}"
+                f"- {prefix} · {event['start']:.2f}–{event['end']:.2f} s · **{event['status']}** · [{event['kind'].replace('_', ' ')}]({event['evidence']}) · {event['detail']}"
             )
         text.append("")
     else:
         for status, title in (
             ("candidate", "Review candidates"),
             ("manual", "Manual checks without clearance measurements"),
+            ("observation", "Observations"),
         ):
             text.extend(["## " + title, ""])
             matches = [e for e in items if e["status"] == status]

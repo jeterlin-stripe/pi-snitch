@@ -18,6 +18,23 @@ def main():
         action="store_true",
         help="Include optional local crosswalk segmentation",
     )
+    regress = sub.add_parser(
+        "regress", help="Check local recordings against expected timeline events"
+    )
+    regress.add_argument("--manifest", type=Path, default=Path("data/regression.json"))
+    regress.add_argument(
+        "--out",
+        type=Path,
+        help="Fresh directory, defaults to a timestamped folder under runs",
+    )
+    regress.add_argument(
+        "--jobs", type=int, default=1, help="Concurrent local analyzers"
+    )
+    regress.add_argument(
+        "--rescore",
+        type=Path,
+        help="Read summaries from a previous regression run without replay",
+    )
     wheel = sub.add_parser(
         "wheel",
         help="Check a local file for possible tire contact with double white paint",
@@ -57,6 +74,13 @@ def main():
                 ),
             )
     a = p.parse_args()
+    if a.cmd == "regress":
+        from .regression import run
+
+        try:
+            raise SystemExit(run(a.manifest, a.out, jobs=a.jobs, rescore=a.rescore))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            p.error(str(exc))
     if a.cmd == "analyze":
         from .analyze import analyze_recording
 

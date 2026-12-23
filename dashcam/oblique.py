@@ -260,6 +260,7 @@ def report(src, out, review, events):
                         "start": samples[0]["t"],
                         "end": samples[-1]["t"],
                         "track": track,
+                        "detector": "oblique",
                         "status": "manual" if gap else "candidate",
                         "detail": detail,
                         "evidence": path.relative_to(out).as_posix(),

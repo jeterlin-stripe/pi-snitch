@@ -129,6 +129,7 @@ def replay(args, model=None):
                     )
                     background = RoadFlow()
                     states = {}
+                    ongoing_reviews = {}
                     history = defaultdict(lambda: deque(maxlen=5 * cfg["hz"]))
                     epoch += 1
                 previous = t
@@ -207,10 +208,18 @@ def replay(args, model=None):
                             track_id=f"{epoch}-{k}",
                             uncertain=True,
                             box=vehicles[k],
+                            boxes=[*history[k], [t, *vehicles[k]]],
                             source_s=event["crossing_s"] - source["offset"],
                         )
                         event["class"] = classes[k]
                         drive_reviews.append(event)
+                        if event["kind"] == "wrong_side":
+                            ongoing_reviews[k] = event
+                    for k, event in list(ongoing_reviews.items()):
+                        if event["settled_s"] < t:
+                            del ongoing_reviews[k]
+                        elif event["boxes"][-1][0] < t:
+                            event["boxes"].append([t, *vehicles[k]])
                 counts["samples"] += 1
                 counts["missing_geometry"] += int(lines is None)
                 debug = args.overlay and args.overlay[0] <= t < args.overlay[1]

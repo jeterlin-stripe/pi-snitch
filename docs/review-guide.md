@@ -44,6 +44,46 @@ The baseline replay handles centerlines and lane changes. A second, higher-resol
 
 For long drives the full workflow can be slow and generate large local reports. Use the individual workflows below for selected checks, independent labeling or evaluation.
 
+### Vehicle reports
+
+`analyze` links each matched vehicle to a page under `vehicles/`. A label such as `V4.2` means a group starting at the second segment of shared track 4 in this recording. Labels cannot identify vehicles across recordings. In `summary.json`, each vehicle lists its recording-relative interval, report path and zero-based indices into `items`. Each item retains the detector, status and evidence. A null `vehicle_id` leaves the item unassigned. Grouping adds no alerts and does not infer that a flash belongs to a particular maneuver.
+
+Vehicle pages group observations by evidence file in order of first appearance. One video may cover different markings, maneuvers or time windows. Each stays visible under the shared link. Repeated entries with the same file, detector and detector track, kind, time range, status and detail appear once with a count. The recording timeline retains every original entry. For each vehicle, `evidence_groups[].observations` lists the original timeline indices for each displayed observation.
+
+Car, angled crossing and full-frame pedestrian checks use the same 10 Hz tracks. A missing sample, a time step over 0.16 s or intersection over union below 0.30 between successive boxes starts a new segment. A car, truck or bus classification can change within a segment. Motorcycle identity is outside this check.
+
+A report can link consecutive segments of one shared track across one missed sample. The following checks must all pass.
+
+- Three consecutive observations on each side support the motion estimate. The missed sample must have no detection for this ID, including excluded classes. The two timestamp steps must each be at most 0.16 s and total at most 0.25 s.
+- The boxes before and after the gap have intersection over union (IoU) of at least 0.60. No other eligible vehicle at either endpoint or the intervening sample overlaps either endpoint by 0.30 IoU or more.
+- A constant-velocity estimate of all four box coordinates, using the outer two of each set of three observations, reaches at least 0.45 IoU with the opposite endpoint in both directions. This projection only tests motion consistency. No missing box, plate vote or lamp observation is filled in.
+
+Other passes use upright source coordinates and presentation timestamps. Replay boxes are normalized. Matching uses the nearest sample on either side of the event within 0.15 s, plus samples during the event. Native tire observations and crop boxes use pixels. The matcher interpolates only within a continuous shared segment. It requires at least two samples spanning 0.06 s. The group must cover the event and samples must reach within 0.16 s of both ends.
+
+A detector interruption over 0.16 s and up to 0.50 s can be matched when there are two consecutive samples on each side, at least 0.60 endpoint IoU, and the same shared group provides support. The check rejects a competing shared vehicle overlapping that group by at least 0.30 IoU during the gap. The vehicle report lists gaps in source seconds.
+
+A second track can appear briefly over an existing vehicle. The matcher discounts it as a competitor only if it has a single segment of at least three samples spanning at most 0.50 s and overlaps exactly one enclosing track by at least 0.90 IoU throughout. That longer segment must be observed before and after. The incoming box must match both at 0.60 IoU or better. This does not combine their OCR or signal histories.
+
+At every sample after duplicate filtering the best box must have intersection over union of at least 0.60 and lead any runner-up by at least 0.15. Its identity must stay consistent. The relative center offset may drift by at most 20% of the shared box width or height on each axis from the first comparison. Competing tracks from the same pass at overlapping times remain unassigned. A single clear straddling frame still qualifies for review.
+
+An unassigned timeline entry includes a reason. The item's `association` object in `summary.json` describes the match or the first failed check. When comparing boxes, `samples` counts the available observations. `min_iou` and `min_margin` give the lowest overlap and smallest lead evaluated up to that point, where available. `failed_at_s` identifies the source time of a failed sample. The audit also records accepted gaps in `shared_gaps_s` and `detector_gaps_s`, and counts discounted comparisons in `duplicate_samples` when applicable. These values describe geometry and do not measure confidence in a vehicle's identity.
+
+These thresholds are exploratory. Occlusion and tracker swaps can split or misassign evidence. A vehicle page withholds the plate when a shared track splits or its recorded votes disagree. The recording report keeps the original track-level readings. Review the source before relying on any association.
+
+### Checking vehicle identity
+
+Keep the original reviewed run and prompted comparisons on the local machine. Each `review-*.json` under `data/labels/vehicle-identity/` records the original case folder in `run` (relative to the repository root), the recording's `source_sha256`, the question `same_vehicle`, a `same_vehicle` answer (true, false or null for unsure) and at least two `anchors`. Each anchor includes the original zero-based `item_index`, source `time_s` and upright pixel `box_xyxy_px` as left, top, right and bottom coordinates.
+
+After running the local regression into a new folder, compare its vehicle pages with those answers.
+
+```sh
+python -m dashcam.identity_review --run runs/trial --out runs/identity-check
+```
+
+The check finds a unique event by recording digest, detector, kind and exact start and end seconds. A changed or ambiguous event, unassigned entry or missing anchor stays unresolved. The group's shared box must overlap each reviewed box by at least 0.60 IoU at its timestamp. The check compares group membership within the new recording only. An unanswered comparison is skipped. Exit code 1 indicates disagreement and 2 indicates an input or output error. Inspect unresolved counts even with exit code 0.
+
+These prompted comparisons can overlap and may use several frames from one event. They test consistency with local review decisions. Independently labeled drives are needed to measure tracking accuracy.
+
 ## Review a drive
 
 1. Inspect a file or directory. The default is data/raw. Inspection hashes each recording and decodes the video to check presentation timestamps and corruption. Read any error rows before proceeding.
@@ -149,6 +189,8 @@ sandbox-exec -p '(version 1)(allow default)(deny network*)' .venv/bin/python -m 
 
 The detector searches for two separated dark wheel edges within the same car. Both fitted stripes must fit inside the estimated inner wheel boundaries at road level. Pink boxes show the wheel estimates. Cyan marks visible stripe segments and amber dashes show any projection through shadow. The projection limit is 8.5% of vehicle width. Wide side views are filtered using box proportions. These heuristics can miss oblique cars or misread shadows and road symbols.
 
+The detector checks the fitted stripe centers against the original grayscale image. On at least 75% of the visible rows, both centers must be at least 22 levels brighter on a 0–255 scale than the midpoint and both outer pavement samples. The outer samples are half the center spacing beyond each stripe. This rejects bright edges of a single broad marking. Glare, faded paint or obscured pavement can hide a real pair.
+
 Review individual PNG files via report.md or play straddle.mp4 for paused close-ups. Each observation in straddle.json describes one car in one frame. Multiple observations can represent the same event.
 
 ### Candidate grouping and regression check
@@ -172,6 +214,12 @@ sandbox-exec -p '(version 1)(allow default)(deny network*)' .venv/bin/python -m 
 ```
 
 At 10 Hz the reviewer looks for a person who disappears briefly and a similar person who appears nearby beside four regularly spaced bright bars. The same tracked vehicle must move across the estimated position during the gap. Check report.md and review.json. Half-speed clips show a clean road view above the marked crop. Green indicates person detections, orange a vehicle and cyan possible crossing paint. The gap has no inferred person box.
+
+For distant pedestrians, the analyzer also checks a central crop at 1280 input size when a tracked vehicle in the middle half of the image spans 3–20% of its width. This adds CPU time and uses the existing local model. The crop covers 35–80% of image height. The check requires three person detections on each side of a 0.6–2.5 second gap. Apparent walking speed must be 0.35–1.5 person heights per second, with consistent direction at both ends.
+
+A vehicle must move in the opposite direction by at least one person height. Its successive boxes must overlap by at least 50% intersection over union, with no missing samples or time jumps over 160 ms. The box must cover the estimated position in at least 75% of intervening samples. The arrow shows the estimated walking direction in the image while the person is visible. It does not estimate where the person is facing. Camera motion can affect this estimate.
+
+The timeline records a visibility gap as an observation when the vehicle box is entirely behind the pedestrian in the estimated walking direction for both samples immediately after reappearance and the horizontal gap grows. Missing, overlapping or closing boxes leave the gap for manual review. The gap cannot establish clearance or a marked crossing. Any separate stripe measurements made while the pedestrian was visible remain available.
 
 This experimental rule can miss continuously visible pedestrians, faded paint, track changes and long occlusions. Different people can be associated incorrectly. Camera motion and perspective affect apparent separation. Review the original video before interpreting the result. The tool does not measure real-world distance or establish a legal violation.
 
@@ -302,3 +350,40 @@ The unified analyzer samples car, truck and bus tracks at 10 Hz. It fits shallow
 A candidate needs a pair moving from outside one edge of the vehicle box through its middle to beyond the other edge. Each paint sequence needs at least four samples. For white paint only, two sequences can trigger manual review when the pair enters the box and reappears near the opposite edge within three seconds. The fitted slopes must differ by less than 0.2 in horizontal pixels per vertical pixel and positions at a common height must agree within 3.5% of image width. Track gaps over 0.16 seconds break the sequence.
 
 Open the timeline image for three annotated samples. Blue segments show the fitted stripes and the orange cross estimates their midpoint at the bottom of the green vehicle box. Matching JSON files under `oblique/` contain the measurements. No paint is drawn during gaps. Perspective, camera motion and nearby markings can mislead the estimate. Check the original recording for wheel contact.
+
+## Local regression suite
+
+From the repository root, create `data/regression.json` once. Keep it private with the recordings. Each case names one local video relative to the manifest. Use `shasum -a 256 data/raw/example.mp4` for the full source digest. Replace the placeholder in this fictional example.
+
+```json
+[
+  {
+    "name": "lane-example",
+    "file": "raw/example.mp4",
+    "sha256": "<64 lowercase hex digits>",
+    "expected": [
+      {"kind": "Double white crossing", "start": 4.0, "end": 5.0, "status": "manual"}
+    ],
+    "forbidden": [
+      {"kind": "wrong_side", "start": 0, "end": 3.0}
+    ],
+    "exhaustive": ["Double white crossing"]
+  }
+]
+```
+
+Run the suite with `python -m dashcam regress`. The default is one analyzer at a time. Use `--jobs 2` for two concurrent processes if memory permits. Each case gets a fresh unified analysis with its own track cache and log. OCR is disabled for this event suite. Add `"masks": true` to a case only when the optional crosswalk model is installed locally.
+
+- Use distinct lowercase names with letters, digits, hyphens or underscores. Use exact event kinds from the timeline JSON. Choose time windows independently of the current output.
+- A match needs overlap in source seconds, including endpoints. Each entry can satisfy only one expectation. Optional `status` matches `candidate`, `manual` or `observation` exactly. Optional `contains` requires literal text in the event detail. A manual check can pass without confirming a violation.
+- Use `forbidden` for reviewed negative windows. It takes priority over expected events. Use `exhaustive` only for kinds reviewed across the whole clip. Any unmatched entry of those kinds counts as a false positive, including duplicates. Other extra entries stay unreviewed.
+- Set `expected` to an empty array for a negative case. With no negative rules either, the clip runs as unscored. Passing checks say nothing about other events or vehicle identity.
+
+Each fresh run under `runs/` includes a manifest snapshot, `results.json`, and `report.md` linking to per-case timelines and evidence. The scorer checks vehicle report files and compares their JSON indices and evidence paths with the timeline. It cannot establish that a track belongs to the right vehicle. Exit codes are 0 for no failed checks, 1 for missed or forbidden events and 2 for errors. Check the unreviewed column even on a passing run.
+
+```sh
+python -m dashcam regress --manifest data/regression.json --out runs/trial
+python -m dashcam regress --rescore runs/trial --out runs/rechecked
+```
+
+Rescoring reads the original run's summaries using the current expectations. It checks the recording digest and mask setting against the saved manifest. Use a fresh replay after changing code, models or recordings. Regression counts on development examples cannot establish accuracy. Keep independently labeled holdout drives separate.

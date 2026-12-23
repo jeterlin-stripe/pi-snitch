@@ -88,6 +88,7 @@ def car_reports(src, out, cars, unified):
                     "start": a,
                     "end": b,
                     "track": track,
+                    "detector": "cars",
                     "evidence": link(path),
                     "status": status,
                     "detail": f"Car {track} · {detail}",
