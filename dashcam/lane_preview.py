@@ -15,14 +15,20 @@ from .media import frames, save, scan
 from .model import checksum
 
 
-def overlay(frame, row, tracks, view=None):
+def prepare(frame):
+    """Fit a frame to 960 x 540 and return it with its point and label helpers."""
     h, w = frame.shape[:2]
     scale = min(960 / w, 540 / h)
     size = np.array([round(w * scale), round(h * scale)])
     offset = ([960, 540] - size) // 2
+    canvas = np.zeros((540, 960, 3), np.uint8)
+    x, y = offset
+    canvas[y : y + size[1], x : x + size[0]] = cv.resize(
+        frame, tuple(size), interpolation=cv.INTER_AREA
+    )
 
     def point(p):
-        return tuple(np.rint(p * size + offset).astype(int))
+        return tuple(map(int, np.rint(p * size + offset)))
 
     def label(text, pos):
         x, y = pos
@@ -39,11 +45,12 @@ def overlay(frame, row, tracks, view=None):
                 cv.LINE_AA,
             )
 
-    canvas = np.zeros((540, 960, 3), np.uint8)
-    x, y = offset
-    canvas[y : y + size[1], x : x + size[0]] = cv.resize(
-        frame, tuple(size), interpolation=cv.INTER_AREA
-    )
+    return canvas, point, label
+
+
+def overlay(frame, row, tracks, view=None):
+    h, w = frame.shape[:2]
+    canvas, point, label = prepare(frame)
     if view:
         a, b = point([0, view.horizon]), point([1, view.horizon])
         cv.line(canvas, a, b, (150, 150, 150), 1, cv.LINE_AA)
@@ -89,19 +96,8 @@ def overlay(frame, row, tracks, view=None):
 
 
 @contextmanager
-def preview(out, digest, tracked=True, view=None):
-    out.mkdir(parents=True, exist_ok=False)
-    path = out / "preview.mp4"
-    model = LaneMap(view)
-    counts = Counter(
-        samples=0,
-        boundaries=0,
-        pairs=0,
-        lanes=0,
-        assigned=0,
-        estimated=0,
-        estimated_assignments=0,
-    )
+def encoder(path):
+    """Encode raw 960 x 540 frames at ten per second."""
     cmd = [
         "ffmpeg",
         "-nostdin",
@@ -130,9 +126,36 @@ def preview(out, digest, tracked=True, view=None):
         "+faststart",
         str(path.resolve()),
     ]
+    count = 0
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE) as process:
+
+        def write(canvas):
+            nonlocal count
+            count += 1
+            process.stdin.write(canvas.tobytes())
+
+        yield write
+    if process.returncode or not count or scan(path)["frames"] != count:
+        raise ValueError("Incomplete lane preview")
+
+
+@contextmanager
+def preview(out, digest, tracked=True, view=None):
+    out.mkdir(parents=True, exist_ok=False)
+    path = out / "preview.mp4"
+    model = LaneMap(view)
+    counts = Counter(
+        samples=0,
+        boundaries=0,
+        pairs=0,
+        lanes=0,
+        assigned=0,
+        estimated=0,
+        estimated_assignments=0,
+    )
     with (
         (out / "lanes.jsonl").open("x") as log,
-        subprocess.Popen(cmd, stdin=subprocess.PIPE) as encoder,
+        encoder(path) as write,
     ):
 
         def observe(t, frame, tracks):
@@ -149,15 +172,9 @@ def preview(out, digest, tracked=True, view=None):
                 inferred.intersection(row["vehicle_lanes"].values())
             )
             print(json.dumps(row, allow_nan=False), file=log)
-            encoder.stdin.write(overlay(frame, row, tracks, view).tobytes())
+            write(overlay(frame, row, tracks, view))
 
         yield observe
-    if (
-        encoder.returncode
-        or not counts["samples"]
-        or scan(path)["frames"] != counts["samples"]
-    ):
-        raise ValueError("Incomplete lane preview")
     save(
         out / "coverage.json",
         {
@@ -198,8 +215,103 @@ These estimates cannot establish lane use, travel direction or a violation.
 """)
 
 
-def render(src, out, digest, cache=None):
+def render_model(src, out, digest, cache=None):
+    """Replay a recording through the driving model at 20 Hz and report at 10 Hz."""
+    from . import road_lanes, road_model
+
+    model = road_model.RoadModel()
+    out.mkdir(parents=True, exist_ok=False)
+    rows = None
+    if cache:
+        rows = [json.loads(line) for line in cache.read_text().splitlines()]
+    aim = road_model.calibrate(src, model)
+    counts = Counter(
+        samples=0, own_lane=0, side_lane=0, line=0, color=0, pattern=0, assigned=0
+    )
+    if aim:
+        model.reset()
+        count = due = 0
+        lanes = None
+        with (
+            (out / "lanes.jsonl").open("x") as log,
+            encoder(out / "preview.mp4") as write,
+        ):
+            for t, frame, _ in frames(src, road_model.HZ):
+                h, w = frame.shape[:2]
+                if lanes is None:
+                    lanes = road_lanes.RoadLanes(road_model.Camera(*aim, w, h))
+                estimate = model.update(t, frame, lanes.camera)
+                # Every sample of the 10 Hz decoder also appears at 20 Hz.
+                if t + 1e-7 < due:
+                    continue
+                due = (int((t + 1e-7) * 10) + 1) / 10
+                boxes = []
+                if rows is not None:
+                    if count == len(rows):
+                        raise ValueError("Missing track sample")
+                    stamp, boxes = rows[count]
+                    if stamp != t:
+                        raise ValueError("Track timestamps do not match")
+                count += 1
+                row = lanes.update(t, frame, estimate, boxes, road_model.AHEAD)
+                names = {lane["id"] for lane in row["lanes"]}
+                counts["samples"] += 1
+                counts["own_lane"] += "own lane" in names
+                counts["side_lane"] += bool(names - {"own lane"})
+                counts["line"] += bool(row["lines"])
+                counts["color"] += any(z["color"] for z in row["lines"])
+                counts["pattern"] += any(
+                    set(z["stripes"]) - {"unknown"} for z in row["lines"]
+                )
+                counts["assigned"] += any(row["vehicle_lanes"].values())
+                print(json.dumps(row, allow_nan=False), file=log)
+                canvas, point, label = prepare(frame)
+                road_lanes.overlay(canvas, point, label, row, boxes, (w, h), aim[1])
+                label(
+                    f"{t:.3f} s    S solid    D dashed    ? unclear    Blue = own lane",
+                    (12, 24),
+                )
+                write(canvas)
+        if rows is not None and count != len(rows):
+            raise ValueError("Extra track samples")
+    save(
+        out / "coverage.json",
+        {
+            "source_sha256": digest,
+            "source": "model",
+            "model_sha256": road_model.SHA256,
+            "tracked": rows is not None,
+            "vanishing_point": aim,
+            "frames": counts,
+        },
+    )
+    if not aim:
+        text = """**Lane detection was off.** The recording has too little steady straight driving to aim the camera.
+At least two seconds above roughly 4 m/s are needed, and repeated estimates must agree."""
+    else:
+        text = f"""[Video](preview.mp4) · [Source times and geometry](lanes.jsonl) · [Coverage](coverage.json)
+
+The video plays at 10 samples per second. Use the displayed source time for review.
+The camera's direction of travel appears at {aim[0]:.1%} of image width and {aim[1]:.1%} of image height. The gray line shows that height.
+
+Of {counts["samples"]} sampled frames, {counts["line"]} had a line above 50% model confidence and {counts["own_lane"]} had both sides of the camera car's lane.
+{counts["side_lane"]} had a neighboring lane and {counts["assigned"]} had a vehicle in a lane.
+Paint color was settled for at least one line in {counts["color"]} frames and its pattern in {counts["pattern"]}.
+
+The openpilot driving model estimates line positions, including through gaps and behind vehicles. It does not see color or pattern.
+Those come from paint measured beside each line over the last second. S means apparently solid, D means dashed and ? means unclear."""
+    (out / "report.md").write_text(f"""# Experimental lane preview (driving model)
+
+{text}
+
+Model confidence is not measured accuracy. These estimates cannot establish lane use, travel direction or a violation.
+""")
+
+
+def render(src, out, digest, cache=None, source="paint"):
     """Replay a recording against finished tracks, which supply the horizon."""
+    if source == "model":
+        return render_model(src, out, digest, cache)
     rows = None
     if cache:
         rows = [json.loads(line) for line in cache.read_text().splitlines()]
@@ -223,7 +335,7 @@ def render(src, out, digest, cache=None):
             raise ValueError("Extra track samples")
 
 
-def run(src, out, analysis=None):
+def run(src, out, analysis=None, source="paint"):
     src = src.expanduser().resolve()
     if not src.is_file():
         raise ValueError("Choose one local video file")
@@ -233,5 +345,5 @@ def run(src, out, analysis=None):
         if summary["source_sha256"] != digest:
             raise ValueError("Analysis belongs to a different recording")
     out = out.expanduser()
-    render(src, out, digest, analysis / "tracks.jsonl" if analysis else None)
+    render(src, out, digest, analysis / "tracks.jsonl" if analysis else None, source)
     print(out / "report.md")

@@ -66,6 +66,29 @@ Open `report.md` for the annotated `preview.mp4` and frame counts in `coverage.j
 
 Curves, intersections, parked vehicles and incomplete markings can leave very little usable coverage. A changed lane ID alone cannot establish a maneuver.
 
+#### Optional driving model
+
+[openpilot](https://github.com/commaai/openpilot) publishes a driving model that estimates four lane lines around the camera car, including through gaps, curves and other vehicles. It runs locally on the CPU. Install it once with an internet connection. Runtime never downloads it and checks the pinned checksum before loading.
+
+```sh
+python -m pip install -r requirements-lanes.txt
+curl -fL https://media.githubusercontent.com/media/commaai/openpilot/9fc00bcbbebb80f442c6e84a67ac8b4d1ef2b3c5/openpilot/selfdrive/modeld/models/driving_supercombo.onnx -o weights/driving_supercombo.onnx
+shasum -a 256 weights/driving_supercombo.onnx
+```
+
+Expect 69,699,274 bytes and SHA-256 `586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c`. The openpilot repository uses the MIT license. It does not describe the training data, so check the terms separately before redistributing the file. This project only links to it.
+
+Use `--lanes model` with `analyze`, or replay the lane step alone.
+
+```sh
+python -m dashcam lanes --source model --input data/raw/example.mp4 --analysis runs/review --out runs/lane-model
+```
+
+- **Aim** — The model needs to know where the camera points. The command finds the direction of travel during steady driving above about 4 m/s with under 2 degrees of yaw per second, re-aims and repeats until the result settles within 1% of the image. A pass uses up to 400 samples at 20 Hz and needs at least 40. If the recording cannot support this, the report says lane detection was off. The gray line shows the resulting horizon. The focal length is assumed to be 0.65 of image width (about 75 degrees across). Speeds and distances depend on that assumption and are not measurements.
+- **Lines** — Only lines above 50% model confidence appear, and only where the model's own position spread is under 0.5 m. A lane needs two neighboring lines 2.2–4.8 m apart. The names `own lane`, `left lane` and `right lane` are relative to the camera car, so they change when it changes lanes. Vehicles are placed by the bottom center of their box, more than 8% of lane width from either line.
+- **Paint** — The model does not report color or pattern. Those come from visible paint within 0.3 m of each line. Color and stripe count need five readings in the last second with 70% agreement. S requires paint on 85% of visible rows. D requires movement, paint on 25–65% of visible rows and alternation on 70% of the rows, because dashes slide toward the camera while worn paint does not. Everything else is `?`. A line without a color was inferred by the model and may have no paint at all.
+- **Limits** — Confidence is not accuracy. Turning, stopping, wide lenses, unusual mounts and roads unlike the training data can all mislead the model. Nothing here changes alerts or establishes a violation.
+
 ### Vehicle reports
 
 `analyze` links each matched vehicle to a page under `vehicles/`. A label such as `V4.2` means a group starting at the second segment of shared track 4 in this recording. Labels cannot identify vehicles across recordings. In `summary.json`, each vehicle lists its recording-relative interval, report path and zero-based indices into `items`. Each item retains the detector, status and evidence. A null `vehicle_id` leaves the item unassigned. Grouping adds no alerts and does not infer that a flash belongs to a particular maneuver.

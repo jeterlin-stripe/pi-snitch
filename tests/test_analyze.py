@@ -38,7 +38,7 @@ class NoDetections:
         return np.empty((0, 8))
 
 
-@pytest.mark.parametrize(("masks", "lanes"), [(False, False), (True, True)])
+@pytest.mark.parametrize(("masks", "lanes"), [(False, None), (True, "paint")])
 def test_unified_generated_video(tmp_path, monkeypatch, masks, lanes):
     if masks:
 
@@ -68,8 +68,8 @@ def test_unified_generated_video(tmp_path, monkeypatch, masks, lanes):
     assert yaml.safe_load((out / "config.yaml").read_text())["event"]["lane_changes"]
     result = json.loads((out / "summary.json").read_text())
     assert result["source_sha256"] == checksum(src)
-    assert len(result["reports"]) == 4 + int(masks) + int(lanes)
-    assert ("lanes/report.md" in result["reports"]) == lanes
+    assert len(result["reports"]) == 4 + int(masks) + bool(lanes)
+    assert ("lanes/report.md" in result["reports"]) == bool(lanes)
     assert all((out / link).exists() for link in result["reports"])
     assert len((out / "tracks.jsonl").read_text().splitlines()) == 10
     assert "No review events found" in (out / "report.md").read_text()

@@ -216,6 +216,15 @@ def _pair(a, b):
     )
 
 
+def relation(color, patterns):
+    """Suggest traffic directions. A single solid line leaves them unknown."""
+    if "unknown" in patterns:
+        return "unknown"
+    if patterns == ["dashed"] or (len(patterns) == 2 and "solid" in patterns):
+        return {"yellow": "opposing", "white": "same_direction"}.get(color, "unknown")
+    return "unknown"
+
+
 @dataclass
 class Boundary:
     stripes: list
@@ -233,21 +242,13 @@ class Boundary:
     def record(self):
         color = self.stripes[0].color
         patterns = [s.pattern for s in self.stripes]
-        relation = "unknown"
-        if self.pattern_repeated and "unknown" not in patterns:
-            if color == "yellow" and (
-                (len(patterns) == 2 and "solid" in patterns) or patterns == ["dashed"]
-            ):
-                relation = "opposing"
-            if color == "white" and (
-                patterns == ["dashed"] or (len(patterns) == 2 and "solid" in patterns)
-            ):
-                relation = "same_direction"
         return {
             "id": self.number,
             "color": color,
             "stripes": [s.record() for s in self.stripes],
-            "relation_hint": relation,
+            "relation_hint": relation(color, patterns)
+            if self.pattern_repeated
+            else "unknown",
             "confirmed": self.hits >= 2,
             "pattern_repeated": self.pattern_repeated,
         }

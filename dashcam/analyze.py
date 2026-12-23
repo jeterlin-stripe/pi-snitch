@@ -161,13 +161,17 @@ def car_reports(src, out, cars, unified):
             )
 
 
-def analyze_recording(src, out, *, ocr=True, masks=False, lanes=False):
+def analyze_recording(src, out, *, ocr=True, masks=False, lanes=None):
     src = src.expanduser().resolve()
     out = out.expanduser().absolute()
     if not src.is_file():
         raise ValueError("Choose one local video file")
     if out.exists() or out.is_symlink():
         raise FileExistsError("Choose a new output directory")
+    if lanes == "model":
+        from .road_model import RoadModel
+
+        RoadModel()  # Report a missing or changed model before the long passes.
     requested = ocr
     ocr = ocr and bool(shutil.which("tesseract"))
     out.mkdir(parents=True, exist_ok=False)
@@ -227,7 +231,9 @@ def analyze_recording(src, out, *, ocr=True, masks=False, lanes=False):
         pedestrian.run(Namespace(input=src, out=runs["pedestrian"]), observe)
     if lanes:
         print("Previewing lanes", flush=True)
-        lane_preview.render(src, out / "lanes", digest, out / "tracks.jsonl")
+        lane_preview.render(
+            src, out / "lanes", digest, out / "tracks.jsonl", source=lanes
+        )
         coverage.append("Experimental lane fits · 10 Hz preview only.")
         unified["reports"].append("lanes/report.md")
     print("Reviewing signals and turns", flush=True)

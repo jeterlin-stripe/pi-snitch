@@ -19,13 +19,23 @@ def main():
         help="Include optional local crosswalk segmentation",
     )
     analyze.add_argument(
-        "--lanes", action="store_true", help="Include experimental lane preview"
+        "--lanes",
+        nargs="?",
+        const="paint",
+        choices=("paint", "model"),
+        help="Include experimental lane preview from paint (default) or the optional driving model",
     )
     lanes = sub.add_parser("lanes", help="Preview lane markings and possible lanes")
     lanes.add_argument("--input", type=Path, required=True)
     lanes.add_argument("--out", type=Path, required=True)
     lanes.add_argument(
         "--analysis", type=Path, help="Existing analyze folder for vehicle tracks"
+    )
+    lanes.add_argument(
+        "--source",
+        choices=("paint", "model"),
+        default="paint",
+        help="Fit visible paint, or use the optional local driving model",
     )
     regress = sub.add_parser(
         "regress", help="Check local recordings against expected timeline events"
@@ -87,7 +97,7 @@ def main():
         from .lane_preview import run
 
         try:
-            return run(a.input, a.out, a.analysis)
+            return run(a.input, a.out, a.analysis, a.source)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             p.error(str(exc))
     if a.cmd == "regress":
