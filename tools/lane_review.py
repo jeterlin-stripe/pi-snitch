@@ -12,7 +12,7 @@ import numpy as np
 from dashcam.amber import amber_runs, patch
 from dashcam.indicators import analyze, features
 from dashcam.lane_pass import crossings, stripes
-from dashcam.media import frames, save
+from dashcam.media import frame_rate, frames, save
 from tools.car_review import label, lamps
 
 
@@ -40,27 +40,7 @@ def review(video, out, number, event, boxes):
     bt = sorted(boxes)
     bv = np.array([boxes[k] for k in bt])
     # Preserve presentation timestamps in the measurements. Replay uses nominal fps.
-    from fractions import Fraction
-
-    fps = float(
-        Fraction(
-            subprocess.check_output(
-                [
-                    "ffprobe",
-                    "-v",
-                    "error",
-                    "-select_streams",
-                    "v:0",
-                    "-show_entries",
-                    "stream=avg_frame_rate",
-                    "-of",
-                    "csv=p=0",
-                    str(video),
-                ],
-                text=True,
-            ).strip()
-        )
-    )
+    fps = float(frame_rate(video))
 
     cmd = [
         "ffmpeg",

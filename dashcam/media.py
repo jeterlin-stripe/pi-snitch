@@ -2,6 +2,7 @@ import json
 import struct
 import subprocess
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -55,6 +56,14 @@ def scan(path):
     if result.returncode:
         raise ValueError(result.stderr.strip() or "Video scan failed")
     return json.loads(result.stdout)
+
+
+def frame_rate(path):
+    """Average rate for replay clips. Measure it when the container has none."""
+    top, bottom = map(int, probe(path)["avg_frame_rate"].split("/"))
+    if top > 0 and bottom > 0:
+        return Fraction(top, bottom)
+    return Fraction(1 / scan(path)["median_step"]).limit_denominator(1001)
 
 
 def scan_native(path):

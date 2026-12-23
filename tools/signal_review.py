@@ -3,14 +3,13 @@
 import argparse
 import json
 import subprocess
-from fractions import Fraction
 from pathlib import Path
 
 import cv2 as cv
 import numpy as np
 
 from dashcam.amber import amber_runs, patch
-from dashcam.media import frames, save
+from dashcam.media import frame_rate, frames, save
 from dashcam.plate import normalize
 from tools.car_review import label
 from tools.lane_review import interpolate
@@ -114,23 +113,7 @@ def run(args, *, ocr=True):
     identification += "\n\nPlate readings during pulses (OCR can disagree) — " + (
         ", ".join(f"{plate} × {n}" for plate, n in votes.most_common()) or "none"
     )
-    fps = Fraction(
-        subprocess.check_output(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-select_streams",
-                "v:0",
-                "-show_entries",
-                "stream=avg_frame_rate",
-                "-of",
-                "csv=p=0",
-                str(args.video),
-            ],
-            text=True,
-        ).strip()
-    )
+    fps = frame_rate(args.video)
     cmd = [
         "ffmpeg",
         "-v",

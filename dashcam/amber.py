@@ -22,14 +22,14 @@ def patch(car):
     return (float((xx.mean() + a) / 160), float((yy.mean() + b) / 100), len(xx))
 
 
-def amber_runs(rows):
-    """Require three similarly spaced flashes with intervening observed dark frames."""
+def _groups(rows, gap):
+    """Split amber samples at dark frames. A longer time gap starts a new segment."""
     groups = []
     current = []
     previous = None
     segment = 0
     for t, spot in rows:
-        if previous is not None and t - previous > 0.12:
+        if previous is not None and t - previous > gap:
             segment += 1
             current = []
         previous = t
@@ -40,8 +40,42 @@ def amber_runs(rows):
             current = []
             groups.append((segment, current))
         current.append((t, spot))
+    return groups
+
+
+def amber_activity(rows):
+    """Decide from 10 Hz samples whether native frames deserve a pulse check.
+
+    Samples from 15, 24 and 25 fps video can be up to 0.134 s apart, and a short
+    flash can leave just one. Allow 0.16 s per step in every timing limit. This
+    is a trigger only. `amber_runs` on native frames decides what counts.
+    """
+    step = 0.16
+    flashes = []
+    for seg, group in _groups(rows, step):
+        start, end = group[0][0], group[-1][0]
+        if end - start <= 0.65:
+            x, y = np.median([spot[:2] for _, spot in group], axis=0)
+            flashes.append((seg, (start + end) / 2, x, y))
+    for a, b, c in zip(flashes, flashes[1:], flashes[2:]):
+        short, long = sorted((b[1] - a[1], c[1] - b[1]))
+        if (
+            a[0] == c[0]
+            and short >= 0.38 - step
+            and long <= min(1.25 + step, 1.3 * short + 2 * step)
+            and all(
+                abs(u[2] - v[2]) <= 0.30 and abs(u[3] - v[3]) <= 0.2
+                for u, v in ((a, b), (b, c))
+            )
+        ):
+            return True
+    return False
+
+
+def amber_runs(rows):
+    """Require three similarly spaced flashes with intervening observed dark frames."""
     pulses = []
-    for seg, group in groups:
+    for seg, group in _groups(rows, 0.12):
         start, end = group[0][0], group[-1][0]
         if len(group) < 3 or not 0.08 <= end - start <= 0.65:
             continue

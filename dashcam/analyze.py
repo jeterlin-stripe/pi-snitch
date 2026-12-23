@@ -12,7 +12,7 @@ import numpy as np
 import yaml
 
 from . import oblique, pedestrian, summary, wheel_review
-from .amber import amber_runs, patch
+from .amber import amber_activity, patch
 from .lane_pass import crossings, stripes
 from .lane_preview import preview
 from .media import inspect, save
@@ -121,7 +121,7 @@ def car_reports(src, out, cars, unified):
                 dest / f"crossing-{i}.mp4",
                 detail,
             )
-        if amber_runs(cars.amber[k]):
+        if amber_activity(cars.amber[k]):
             run = dest / "signal"
             signal_review.run(
                 Namespace(video=src, tracks=out / "tracks.jsonl", track=k, out=run),
