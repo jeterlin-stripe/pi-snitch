@@ -1,0 +1,33 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Clip review</title>
+<style>
+:root{--bg:#f3f5f4;--card:#fff;--ink:#16201d;--dim:#5b6a65;--line:#d5dcd9;--on:#0b6b53;--onink:#fff;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#101614;--card:#19211e;--ink:#e8efec;--dim:#9baaa4;--line:#2e3a36;--on:#5fd0ae;--onink:#06251c}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 -apple-system,system-ui,sans-serif;padding:20px 16px calc(32px + env(safe-area-inset-bottom))}
+main{max-width:640px;margin:auto}h1{font-size:26px;margin:0 0 6px}p{margin:0}.dim{color:var(--dim)}#count{margin-top:10px;font-weight:600}
+article{background:var(--card);border:1px solid var(--line);border-radius:14px;margin-top:20px;overflow:hidden}
+video{display:block;width:100%;aspect-ratio:16/9;background:#000}.in{padding:14px}h2{font-size:19px;margin:0 0 2px}
+.row{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:8px;margin-top:12px}
+button{font:inherit;font-size:16px;min-height:46px;border-radius:10px;border:1px solid var(--line);background:transparent;color:inherit;padding:6px}
+button[aria-pressed=true]{background:var(--on);color:var(--onink);border-color:var(--on);font-weight:600}button:focus-visible,textarea:focus-visible{outline:3px solid var(--on);outline-offset:2px}
+textarea{font:inherit;width:100%;margin-top:12px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;padding:10px;min-height:46px}
+.state{min-height:1.5em;font-size:15px;margin-top:8px}.bad{color:#c2402b}hr{border:0;border-top:1px solid var(--line);margin:14px 0 2px}
+</style></head><body><main><h1 id="title"></h1><p class="dim" id="intro"></p><p id="count" aria-live="polite"></p><div id="list"></div>
+<article id="more" hidden><div class="in"><h2>Anything else?</h2><p class="dim" id="ask"></p><textarea id="other" rows="3" aria-labelledby="ask"></textarea><p class="state" id="s-other" aria-live="polite"></p></div></article></main>
+<script>
+const {title,answers,other,items,saved}=__DATA__,$=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
+const count=()=>{const n=items.filter(i=>saved[i.id]?.answer).length;document.getElementById("count").textContent=n===items.length?"All answered. You can close this page.":`${n} of ${items.length} answered`};
+async function send(id,change,state){saved[id]={...saved[id],...change};state.className="state dim";state.textContent="Saving…";try{const r=await fetch("save",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,...saved[id]})});if(!r.ok)throw 0;state.textContent="Saved"}catch{state.className="state bad";state.textContent="Not saved. Check that Tailscale is on, then tap again."}count()}
+const later=(box,id,state)=>{let t;box.value=saved[id]?.note||"";box.oninput=()=>{clearTimeout(t);t=setTimeout(()=>send(id,{note:box.value},state),700)};box.onblur=()=>{if(box.value!==(saved[id]?.note||"")){clearTimeout(t);send(id,{note:box.value},state)}}};
+document.title=document.getElementById("title").textContent=title;
+if(items.some(i=>i.views.length>1))document.getElementById("intro").textContent="In the whole view, the checked car has a white box that turns yellow at the moment in question. The close-up follows the same car.";
+if(other){document.getElementById("more").hidden=false;document.getElementById("ask").textContent=other;later(document.getElementById("other"),"other",document.getElementById("s-other"))}
+for(const i of items){const v=$("video",{src:i.id+"-wide.mp4",controls:true,playsInline:true,muted:true,preload:"metadata"}),state=$("p",{className:"state"});state.setAttribute("aria-live","polite");
+const press=(b,on)=>b.setAttribute("aria-pressed",on);let slow=false;
+const go=()=>{v.playbackRate=slow?.4:1};v.onplay=go;
+const views=i.views.map(k=>$("button",{textContent:k==="wide"?"Whole view":"Close-up",onclick(){const t=v.currentTime,run=!v.paused;views.forEach(b=>press(b,b===this));v.src=i.id+"-"+k+".mp4";v.onloadedmetadata=()=>{v.currentTime=t;go();if(run)v.play()}}}));views.forEach((b,n)=>press(b,!n));
+const jump=$("button",{textContent:"Go to moment",onclick(){v.currentTime=Math.max(0,i.at-1.5);v.play()}}),sl=$("button",{textContent:"Slow",onclick(){slow=!slow;press(this,slow);go()}});press(sl,false);
+const picks=answers.map(a=>$("button",{textContent:a,onclick(){picks.forEach(b=>press(b,b===this));send(i.id,{answer:a},state)}}));picks.forEach(b=>press(b,saved[i.id]?.answer===b.textContent));
+const note=$("textarea",{rows:1,placeholder:"Note (optional)"});note.setAttribute("aria-label","Note");later(note,i.id,state);
+document.getElementById("list").append($("article",{},v,$("div",{className:"in"},$("h2",{textContent:i.title}),$("p",{className:"dim",textContent:i.question}),...(views.length>1?[$("div",{className:"row"},...views)]:[]),$("div",{className:"row"},jump,sl),$("hr"),$("div",{className:"row"},...picks),note,state)))}
+count();
+</script></body></html>
