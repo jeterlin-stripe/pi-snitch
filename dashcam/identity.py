@@ -257,7 +257,7 @@ class Vehicles:
         conflicts = set()
         for index, item in enumerate(items):
             audit = item["association"] = {}
-            samples = item.pop("_samples", None)
+            samples = item.get("_samples")
             key = None
             if samples is not None:
                 key = self.compare(samples, audit)

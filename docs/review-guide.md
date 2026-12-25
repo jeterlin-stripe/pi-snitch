@@ -145,6 +145,20 @@ A Raspberry Pi 5 with 8 GB of memory and a fan checked 8.9 samples per second fo
 
 Detections differ slightly between processors. Scored with its own detections, the Raspberry Pi caught 13 of the 13 development events at 9 and 10 samples per second, and 12 at 8.
 
+### What needs a review
+
+The report of `analyze` starts with **To review**. Repeated entries of one kind for the same vehicle within 1.5 seconds share a line. Entries with a plain explanation follow under **Set aside**, with the reason. The full timeline lists everything, and nothing is deleted.
+
+- **Driving past.** The camera car moves and the vehicle comes closer at over 6 m/s, which usually means it is parked or oncoming. This applies to checks of a vehicle's place on the road. Pedestrian and wrong-side checks are never set aside.
+- **Both standing still.** The vehicle and the camera car do not move during the entry, for example at a light. A vehicle that waits on a line is set aside too.
+- **No line under the vehicle.** A lane change needs paint within a quarter of the vehicle's width of its middle in three samples within 0.55 seconds. The camera car may have changed lanes instead.
+- **No line beside the vehicle.** A right turn cannot be judged without a lane line.
+- **Signal only.** Amber flashes count as support for another finding about the same vehicle.
+
+In `summary.json`, each such item has an `aside` reason, and `episodes` lists the grouped entries by their index in `items`. Speeds assume a vehicle 1.8 m wide and a typical lens. An entry stays under **To review** when movement cannot be measured.
+
+`regress` accepts an expected event only if it is still up for review.
+
 ### Vehicle reports
 
 `analyze` links each matched vehicle to a page under `vehicles/`. A label such as `V4.2` means a group starting at the second segment of shared track 4 in this recording. Labels cannot identify vehicles across recordings. In `summary.json`, each vehicle lists its recording-relative interval, report path and zero-based indices into `items`. Each item retains the detector, status and evidence. A null `vehicle_id` leaves the item unassigned. Grouping adds no alerts and does not infer that a flash belongs to a particular maneuver.

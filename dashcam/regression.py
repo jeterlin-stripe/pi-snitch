@@ -108,7 +108,10 @@ def compare(case, items):
 
     def assign(j, seen):
         for i, item in enumerate(items):
-            if i in seen or i in forbidden or not matches(rules[j], item):
+            # An expected event has to reach the review list.
+            if i in seen or i in forbidden or "aside" in item:
+                continue
+            if not matches(rules[j], item):
                 continue
             seen.add(i)
             if i not in owners or assign(owners[i], seen):
@@ -125,7 +128,7 @@ def compare(case, items):
             continue
         if item["kind"] in case.get("exhaustive", []):
             forbidden.add(i)
-        elif i not in forbidden:
+        elif i not in forbidden and "aside" not in item:
             extras.append(item)
     checked = bool(rules or case.get("exhaustive") or case.get("forbidden"))
     return {

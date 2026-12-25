@@ -9,7 +9,7 @@ from urllib.parse import quote
 import cv2 as cv
 import numpy as np
 
-from . import distant
+from . import distant, triage
 from .fusion import combine, groups
 from .identity import Vehicles, write_reports
 from .media import frames, save
@@ -314,6 +314,15 @@ def build(
     vehicles = {}
     if unified and (out / "tracks.jsonl").is_file():
         vehicles = Vehicles.read(out / "tracks.jsonl").group(items, unified["plates"])
+    shown = []
+    if unified and "motion" in unified:
+        with (out / "tracks.jsonl").open() as f:
+            tracks = [json.loads(line) for line in f]
+        manifest = json.loads((out / "manifest.json").read_text())[0]
+        width = manifest["height" if manifest.get("rotation", 0) % 180 else "width"]
+        scene = triage.Scene(tracks, unified["motion"], unified["paint"], width)
+        triage.judge(items, scene, vehicles)
+        shown = triage.episodes(items)
     for item in items:
         item.pop("_samples", None)
     links = write_reports(out, vehicles, items)
@@ -328,6 +337,7 @@ def build(
                     "plates": unified["plates"],
                     "coverage": unified["coverage"],
                     "vehicles": vehicles,
+                    "episodes": shown,
                 }
                 if unified
                 else {}
@@ -343,6 +353,41 @@ def build(
         "",
     ]
     if unified:
+
+        def entry(event, times=1):
+            vehicle = event.get("vehicle_id")
+            prefix = (
+                f"[{vehicle}]({vehicles[vehicle]['report']})"
+                if vehicle
+                else "Unassigned · "
+                + event.get("association", {}).get("reason", "No shared tracks")
+            )
+            repeats = f" · {times} entries" if times > 1 else ""
+            return f"- {prefix} · {event['start']:.2f}–{event['end']:.2f} s · **{event['status']}** · [{event['kind'].replace('_', ' ')}]({event['evidence']}) · {event['detail']}{repeats}"
+
+        def rows(aside):
+            for group in shown:
+                first = items[group["items"][0]]
+                if first.get("aside") == aside:
+                    span = {**first, "start": group["start"], "end": group["end"]}
+                    yield entry(span, len(group["items"]))
+
+        if shown:
+            reasons = dict.fromkeys(z["aside"] for z in items if "aside" in z)
+            text.extend(["## To review", ""])
+            text.extend(list(rows(None)) or ["Nothing stands out."])
+            if reasons:
+                text.extend(
+                    [
+                        "",
+                        "## Set aside",
+                        "",
+                        "These have a plain explanation. Check them if you saw something here.",
+                    ]
+                )
+            for reason in reasons:
+                text.extend(["", f"**{reason}**", "", *rows(reason)])
+            text.append("")
         text.extend(
             [
                 "## Coverage",
@@ -365,9 +410,9 @@ def build(
             )
         if not unified["plates"]:
             text.append("No usable readings.")
+        text.append("")
         text.extend(
             [
-                "",
                 *links,
                 "## Timeline",
                 "",
@@ -377,17 +422,7 @@ def build(
         )
         if not items:
             text.append("No review events found.")
-        for event in items:
-            vehicle = event.get("vehicle_id")
-            prefix = (
-                f"[{vehicle}]({vehicles[vehicle]['report']})"
-                if vehicle
-                else "Unassigned · "
-                + event.get("association", {}).get("reason", "No shared tracks")
-            )
-            text.append(
-                f"- {prefix} · {event['start']:.2f}–{event['end']:.2f} s · **{event['status']}** · [{event['kind'].replace('_', ' ')}]({event['evidence']}) · {event['detail']}"
-            )
+        text.extend(entry(event) for event in items)
         text.append("")
     else:
         for status, title in (

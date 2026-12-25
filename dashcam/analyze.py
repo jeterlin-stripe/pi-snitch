@@ -18,6 +18,7 @@ from .model import checksum
 from .plate import consensus, read_rear
 from .replay import replay
 from .right_turn import assess, left_divider, position, relative_motion, right_mark
+from .screen import background
 
 
 class Cars:
@@ -31,6 +32,8 @@ class Cars:
         self.turns = defaultdict(list)
         self.amber = defaultdict(list)
         self.readings = defaultdict(list)
+        self.motion = []
+        self.distant = None
         self.previous = None
 
     def observe(self, t, frame, tracks):
@@ -38,6 +41,14 @@ class Cars:
         h, w = frame.shape[:2]
         gray = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
         small = cv.resize(gray, (960, 540))
+        distant = cv.resize(gray, (480, 270))[:130]
+        if self.distant is not None:
+            last, before = self.distant
+            boxes = [(0, 0, *(np.array(z[:4]) / [w, h, w, h])) for z in tracks]
+            moved = background(before, distant, boxes)
+            if moved is not None and t > last:
+                self.motion.append((t, moved / (t - last)))
+        self.distant = (t, distant)
         current = {}
         for z in tracks:
             if z[6] != 2:
@@ -81,7 +92,7 @@ def car_reports(src, out, cars, unified):
         def link(path):
             return path.relative_to(out).as_posix()
 
-        def event(kind, a, b, path, detail, status="manual", track=k):
+        def event(kind, a, b, path, detail, status="manual", track=k, **extra):
             unified["events"].append(
                 {
                     "kind": kind,
@@ -92,6 +103,7 @@ def car_reports(src, out, cars, unified):
                     "evidence": link(path),
                     "status": status,
                     "detail": f"Car {track} · {detail}",
+                    **extra,
                 }
             )
 
@@ -158,6 +170,7 @@ def car_reports(src, out, cars, unified):
                 run / "review.mp4",
                 result["status"],
                 "candidate" if result["candidate"] else "manual",
+                marked="marking" in result,
             )
 
 
@@ -239,6 +252,7 @@ def analyze_recording(src, out, *, ocr=True, masks=False, lanes=None):
     print("Reviewing signals and turns", flush=True)
     car_reports(src, out, cars, unified)
     oblique.report(src, out, cars.pairs, unified["events"])
+    unified["motion"], unified["paint"] = cars.motion, cars.paint
     print("Checking both double white rules", flush=True)
     wheel_review.analyze(
         Namespace(input=src, out=runs["wheel"], config=effective),
@@ -251,5 +265,8 @@ def analyze_recording(src, out, *, ocr=True, masks=False, lanes=None):
         runs["regions"] = out / "regions"
         review(src, runs["pedestrian"], runs["regions"], Mapillary())
     items = summary.build(src, out, unified=unified, **runs)
-    print(f"{len(items)} timeline entries · {out / 'report.md'}")
+    kept = sum("aside" not in z for z in items)
+    print(
+        f"{kept} entries to review, {len(items) - kept} set aside · {out / 'report.md'}"
+    )
     return items
