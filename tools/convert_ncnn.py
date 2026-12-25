@@ -1,5 +1,7 @@
 """Convert the pinned detector to NCNN, which runs faster on Arm processors.
 
+Half precision takes about half as long as full precision on a Raspberry Pi 5.
+
 Run this once during connected setup, after installing requirements-ncnn.txt.
 """
 
@@ -30,7 +32,8 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         source = Path(folder) / "yolo26n.pt"
         shutil.copyfile(cfg["weights"], source)
-        made = Path(YOLO(str(source)).export(format="ncnn", imgsz=SIZE, device="cpu"))
+        options = {"format": "ncnn", "imgsz": SIZE, "device": "cpu", "quantize": 16}
+        made = Path(YOLO(str(source)).export(**options))
         files = {f.name: checksum(f) for f in sorted(made.iterdir()) if f.is_file()}
         record = {"source_sha256": cfg["sha256"], "size": SIZE, "files": files}
         (made / "converted.json").write_text(json.dumps(record, indent=2) + "\n")

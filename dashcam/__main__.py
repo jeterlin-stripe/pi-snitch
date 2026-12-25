@@ -1,4 +1,5 @@
 import argparse
+import os
 from pathlib import Path
 
 
@@ -59,6 +60,10 @@ def main():
     live.add_argument("--fps", type=int, default=30, help="Camera frames per second")
     live.add_argument("--hz", type=float, default=10, help="Samples per second")
     live.add_argument("--center", type=float, default=0.5)
+    compress = sub.add_parser(
+        "compress", help="Shrink the clips saved by live, for example after parking"
+    )
+    compress.add_argument("folder", type=Path)
     for command in (screen, live):
         command.add_argument(
             "--weights", type=Path, help="Folder with a converted detector"
@@ -134,11 +139,22 @@ def main():
         except (OSError, ValueError) as exc:
             p.error(str(exc))
     if a.cmd == "live":
+        # Idle detector threads would otherwise keep every core busy on Linux and
+        # starve the recording. The setting is read when the libraries load.
+        os.environ.setdefault("OMP_WAIT_POLICY", "passive")
+        os.environ.setdefault("GOMP_SPINCOUNT", "0")
         from .live import run
 
         try:
             return run(a.input, a.out, a.hz, a.center, a.weights, a.fps)
         except (OSError, ValueError) as exc:
+            p.error(str(exc))
+    if a.cmd == "compress":
+        from .live import compress
+
+        try:
+            return compress(a.folder)
+        except (OSError, ValueError, KeyError) as exc:
             p.error(str(exc))
     if a.cmd == "regress":
         from .regression import run

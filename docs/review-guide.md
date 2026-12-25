@@ -102,25 +102,27 @@ python -m dashcam screen --input data/raw/example.mp4 --out runs/screen
 - **sideways** — A vehicle moved by at least 0.6 of its own width across the view within 3 seconds, with paint within half its width of its middle in three samples. Its width may change by at most 1.5 times in between, because passing a parked or oncoming vehicle reveals its side and looks like sideways movement. Turning of the camera car is removed using the distant background. Boxes cut off by the frame edge are skipped.
 - **on a line** — Paint passed within a quarter of the vehicle's width of its middle in three samples within 0.55 seconds.
 - **near a person** — A vehicle and a person touch the road at a similar depth, within 1.5 times the person's height, in three samples within 0.55 seconds. A person mostly on a motorcycle counts as a rider.
+- **drives past a person** — The camera car has stopped or nearly stopped, a person is in view, and another vehicle still approaches at over 5 m/s.
 
-The ten development recordings contain 13 expected events. The table counts events in which the correct vehicle triggered, and the share of other nearby vehicles that also did, using the NCNN detector and frames 960 pixels wide.
+The movement of the distant background shows whether the camera car moves. The first three triggers ignore a vehicle that the camera car drives toward at over 5 m/s, which is usually parked or oncoming, and a vehicle that stands still while the camera car does too. Speeds assume a vehicle 1.8 m wide and a typical lens, so they are rough. A real violation by a parked vehicle is therefore not kept.
 
-| Samples per second | Events | Other vehicles |
-| ---: | ---: | ---: |
-| 10 | 13 of 13 | 38% |
-| 8 | 13 of 13 | 21% |
-| 7 | 13 of 13 | 26% |
-| 6 | 12 of 13 | 21% |
+The detector looks at a band of the frame from 20% to 97% of its height. Mount the camera so that the horizon is near the middle.
 
-The rules were adjusted using these same recordings, so the result is optimistic.
+The ten development recordings contain 13 expected events. The table uses the NCNN detector and frames 960 pixels wide. Kept footage comes from one ordinary 11-minute city drive in which its driver saw no violation, so all of it is unwanted. The rules were tuned on the first six minutes only.
 
-One ordinary 11-minute city drive measured how much footage is kept. The rules were tuned on its first six minutes and then applied to the other five. They kept 47% and 48%, compared with 91% and 98% before. This is a single drive, so expect other roads and cameras to differ.
+| Samples per second | Events | Kept, minutes 1–6 | Kept, minutes 7–11 |
+| ---: | ---: | ---: | ---: |
+| 10 | 13 of 13 | 31% | 50% |
+| 8 | 13 of 13 | 34% | 51% |
+| 7 | 11 of 13 | 34% | 50% |
+
+The rules were also adjusted on the event recordings, so the event counts are optimistic. Both pedestrian events missed at 7 samples per second are borderline.
 
 ### Recording and screening live
 
-`live` records continuously and keeps only the clips around triggers. It uses the Raspberry Pi camera, or plays a local video at normal speed through the same path. No Raspberry Pi or camera has been tested yet.
+`live` records continuously and keeps only the clips around triggers. It uses the Raspberry Pi camera, or plays a local video at normal speed through the same path. No camera has been tested yet.
 
-Convert the detector once during connected setup. NCNN took about half as long per frame as PyTorch on an M1 Pro. The converted folder can be copied to another computer, which then only needs the `ncnn` package.
+Convert the detector once during connected setup. The converted folder can be copied to another computer, which then only needs the `ncnn` package. On a Raspberry Pi, also install `libturbojpeg0`.
 
 ```sh
 python -m pip install -r requirements-ncnn.txt
@@ -128,13 +130,16 @@ python -m tools.convert_ncnn
 python -m dashcam live --input data/raw/example.mp4 --out runs/live --weights weights/yolo26n_ncnn_model
 ```
 
-Leave out `--input` to use the camera. Ctrl-C or a normal termination signal saves the open clip before exiting. A sudden loss of power can lose the clip in progress, and its two-second segments stay in `buffer/`.
+Leave out `--input` to use the camera. Ctrl-C or a normal termination signal saves the open clip before exiting. A sudden loss of power loses the clip in progress.
 
-- Video is recorded at 1080p without audio. Detection uses 960-pixel-wide frames. If it falls behind, it skips samples and recording continues.
+- Video is recorded at 1080p without audio as separate JPEG pictures, at roughly 50 to 70 Mbit/s. H.264 would take more than two of the four cores of a Raspberry Pi 5, which has no video encoder. Without libjpeg-turbo, FFmpeg writes the pictures and needs more time.
+- `python -m dashcam compress runs/live` converts the saved clips to H.264 afterwards, for example at home. It checks the frame count and keeps the checksum of the original.
+- Detection uses 960-pixel-wide frames. If it falls behind, it skips samples and recording continues.
+- Recent segments stay in memory when `/tmp` is a memory file system, to spare the memory card.
 - Clips longer than 60 seconds continue in the next file, with up to two segments repeated. Footage without triggers is deleted after about 8 seconds.
 - Clips are not saved when less than 1 GB of storage remains. Existing clips are never deleted.
 - Each clip has a JSON file with its checksum, time and triggers. `started_at` comes from the system clock, which has to be correct for the time to be useful.
-- `live.json` reports `checked_per_second`, the work per sample in milliseconds and the highest processor temperature where available. Aim for at least 7 checked samples per second.
+- `live.json` reports `checked_per_second`, the work per sample in milliseconds and the highest processor temperature where available. Aim for at least 8 checked samples per second.
 
 ### Vehicle reports
 

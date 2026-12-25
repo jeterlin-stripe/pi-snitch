@@ -14,12 +14,21 @@ def box(middle, width, bottom=0.8, key=1, kind=2):
     return (key, kind, middle - width / 2, bottom - width, middle + width / 2, bottom)
 
 
-def play(scene, turn=lambda t: 0.0, paint=lambda t: None, hz=10, seconds=4):
+def play(
+    scene,
+    turn=lambda t: 0.0,
+    paint=lambda t: None,
+    hz=10,
+    seconds=4,
+    motion=lambda t: None,
+):
     model = Screen()
     found = []
     for i in range(int(seconds * hz)):
         t = i / hz
-        found += [(t, *r) for r in model.update(t, scene(t), turn(t), paint(t))]
+        found += [
+            (t, *r) for r in model.update(t, scene(t), turn(t), paint(t), motion(t))
+        ]
     return found
 
 
@@ -94,6 +103,97 @@ def test_person_near_a_vehicle():
     for other in (person(0.8, 0.8), person(0.5, 0.65), person(0.5, 0.8, 0.03)):
         assert not play(lambda t, other=other: [car, other])
     assert not play(lambda t: [person(0.5, 0.8)])
+
+
+def nearer(t, start=40, speed=10):
+    """A vehicle straight ahead whose distance shrinks at `speed` in m/s."""
+    width = 1.8 * 0.65 / (start - speed * t)
+    return box(0.4, width, bottom=0.6)
+
+
+def test_parked_and_waiting_vehicles_are_ignored():
+    paint = lambda t: {1: [0.1]}
+    parked = lambda t: [nearer(t + 1)]
+    # Driving toward a parked vehicle beside a line. Without the camera car's own
+    # motion the approach has to be the other vehicle's.
+    driving, stopped = lambda t: 0.15, lambda t: 0.0
+    assert not play(parked, paint=paint, motion=driving, seconds=2.5)
+    assert play(parked, paint=paint, motion=stopped, seconds=2.5)
+    assert play(parked, paint=paint, seconds=2.5)
+    # Both cars wait at a light, with paint and a pedestrian next to the other one.
+    walker = (7, 0, 0.46, 0.65, 0.5, 0.8)
+    waiting = lambda t: [box(0.4 + 0.001 * (round(t * 10) % 2), 0.1), walker]
+    late = lambda found: [z for z in found if z[0] > 0.5]
+    assert not late(play(waiting, paint=paint, motion=stopped))
+    assert {z[1] for z in late(play(waiting, paint=paint, motion=lambda t: 0.03))} == {
+        "near a person",
+        "on a line",
+    }
+    # The other car moves off while the camera car still waits.
+    leaving = lambda t: [box(0.4 + 0.02 * t, 0.1)]
+    assert late(play(leaving, paint=paint, motion=stopped))
+
+
+def test_driving_past_a_person_while_the_camera_car_waits():
+    walker = (7, 0, 0.7, 0.45, 0.72, 0.55)
+    scene = lambda t: [nearer(t), walker]
+    stopped = lambda t: 0.0
+    found = play(scene, motion=stopped, seconds=3)
+    assert found and {z[1:] for z in found} == {("drives past a person", 1)}
+    assert not play(scene, motion=lambda t: 0.15, seconds=3)
+    assert not play(lambda t: [nearer(t)], motion=stopped, seconds=3)
+    assert not play(lambda t: [nearer(t, speed=2), walker], motion=stopped, seconds=3)
+    rider = (9, 3, 0.695, 0.48, 0.725, 0.56)
+    assert not play(lambda t: [nearer(t), walker, rider], motion=stopped, seconds=3)
+
+
+def test_background_motion_ignores_vehicles():
+    rng = np.random.default_rng(3)
+    scene = cv.GaussianBlur(rng.integers(0, 255, (130, 520), np.uint8), (0, 0), 2)
+    scene = cv.normalize(scene, None, 0, 255, cv.NORM_MINMAX)
+    still, shifted = scene[:, :480].copy(), scene[:, 6:486].copy()
+    assert screen.background(None, still, []) is None
+    assert screen.background(still, still, []) == pytest.approx(0, abs=1e-4)
+    assert screen.background(still, shifted, []) == pytest.approx(6 / 480, rel=0.1)
+    # A truck covering most of the view drives off. The rest stays where it was.
+    truck = (1, 7, 0.2, 0.0, 0.95, 0.6)
+    passing = still.copy()
+    passing[:, 96:456] = shifted[:, 96:456]
+    assert screen.background(still, passing, [truck]) == pytest.approx(0, abs=1e-3)
+    assert screen.background(np.full((130, 480), 9, np.uint8), still, []) is None
+
+
+def test_detector_sees_the_road_band(monkeypatch):
+    seen = {}
+
+    class Boxes:
+        def cpu(self):
+            return self
+
+        numpy = cpu
+
+    class Model:
+        def __init__(self, cfg):
+            self.net = self
+
+        def reset(self):
+            pass
+
+        def predict(self, frame, **options):
+            seen["shape"], seen["first"] = frame.shape, frame[0, 0, 0]
+            return [type("Result", (), {"boxes": Boxes()})]
+
+        def track(self, boxes):
+            return [[100, 50, 300, 200, 4, 0.9, 2, 0]]
+
+    monkeypatch.setattr(screen, "Detector", Model)
+    frame = np.repeat(np.arange(540) % 256, 960).reshape(540, 960, 1)
+    frame = np.repeat(frame, 3, 2).astype(np.uint8)
+    _, ((key, kind, _, top, _, bottom),) = screen.Watcher().step(0, frame)
+    assert seen["shape"] == (416, 960, 3) and seen["first"] == 108
+    # Boxes come back in whole-frame positions.
+    assert (key, kind) == (4, 2)
+    assert (top, bottom) == pytest.approx((158 / 540, 308 / 540))
 
 
 def test_intervals_merge_and_stay_inside():

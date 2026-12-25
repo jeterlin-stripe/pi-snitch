@@ -1,6 +1,7 @@
 import json
 import shutil
 import signal
+import subprocess
 import threading
 import time
 from collections import namedtuple
@@ -62,14 +63,14 @@ def test_unfinished_segment_is_ignored(tmp_path):
     s = Segments(tmp_path)
     assert s.update() == []
     for i in range(2):
-        (tmp_path / f"{i}.ts").touch()
+        (tmp_path / f"{i}.mkv").touch()
     path = tmp_path / "segments.csv"
-    path.write_text("0.ts,0.000,2.000\n1.ts,2.0")
+    path.write_text("0.mkv,0.000,2.000\n1.mkv,2.0")
     assert len(s.update()) == 1
-    path.write_text("0.ts,0.000,2.000\n1.ts,2.000,4.000\n")
+    path.write_text("0.mkv,0.000,2.000\n1.mkv,2.000,4.000\n")
     assert [z[1:] for z in s.update()] == [(0, 2), (2, 4)]
     s.drop(3)
-    assert not (tmp_path / "0.ts").exists() and (tmp_path / "1.ts").exists()
+    assert not (tmp_path / "0.mkv").exists() and (tmp_path / "1.mkv").exists()
 
 
 class Fake:
@@ -120,10 +121,74 @@ def test_recording_keeps_only_the_event(drive, tmp_path, monkeypatch):
     assert ok and frame.mean() == pytest.approx(clip["start_s"] * 30, abs=8)
     result = json.loads((out / "live.json").read_text())
     assert result["clips"] == 1 and result["samples_offered"] >= 78
-    assert not list(out.glob("buffer/*.ts")) and not list(out.glob("*.part"))
+    assert not list(out.glob("dashcam-*")) and not list(out.glob("*.part"))
     assert checksum(drive) == before
     with pytest.raises(FileExistsError):
         live.run(drive, out)
+
+
+def test_compressing_saved_clips(drive, tmp_path, monkeypatch):
+    monkeypatch.setattr(Fake, "times", (4.0, 4.1))
+    out = tmp_path / "out"
+    live.run(drive, out)
+    before = json.loads((out / "clip-0001.json").read_text())
+    pictures = scan(out / before["file"])
+    # A clip without its record, such as one still being saved, stays untouched.
+    (out / "clip-0002.mkv").write_bytes(b"unfinished")
+    live.compress(out)
+    after = json.loads((out / "clip-0001.json").read_text())
+    video = out / after["file"]
+    assert video.suffix == ".mp4" and after["sha256"] == checksum(video)
+    assert after["recorded"]["sha256"] == before["sha256"]
+    assert after["start_s"] == before["start_s"]
+    assert not (out / before["file"]).exists() and (out / "clip-0002.mkv").exists()
+    info = scan(video)
+    assert info["frames"] == pictures["frames"] and not info["gaps"]
+    ok, frame = cv.VideoCapture(str(video)).read()
+    assert ok and frame.mean() == pytest.approx(after["start_s"] * 30, abs=8)
+    # Running again does nothing. A damaged clip is reported and kept.
+    live.compress(out)
+    save = {**before, "sha256": "0"}
+    (out / "clip-0002.json").write_text(json.dumps(save))
+    with pytest.raises(ValueError, match="changed"):
+        live.compress(out)
+    assert (out / "clip-0002.mkv").exists()
+
+
+@pytest.mark.parametrize("fast", [True, False])
+def test_recorded_picture_and_small_frames(tmp_path, monkeypatch, fast):
+    """Both encoders keep brightness, color and the order of frames."""
+    if fast and not live.library():
+        pytest.skip("libjpeg-turbo is not installed")
+    if not fast:
+        monkeypatch.setattr(live, "library", lambda: None)
+    _, command = live.commands(None, tmp_path, 10, 30)
+    assert ("dashcam.encode" in command) == fast
+    # Left half blue, right half yellow, getting brighter over 1.5 seconds.
+    frames = []
+    for i in range(45):
+        image = np.zeros((1080, 1920, 3), np.uint8)
+        image[:, :960] = (60 + 4 * i, 40, 40)
+        image[:, 960:] = (30, 60 + 4 * i, 60 + 4 * i)
+        frames.append(image)
+    raw = b"".join(cv.cvtColor(f, cv.COLOR_BGR2YUV_I420).tobytes() for f in frames)
+    done = subprocess.run(command, input=raw, capture_output=True, check=True)
+    small = np.frombuffer(done.stdout, np.uint8).reshape(-1, 540, 960, 3)
+    assert len(small) == 15
+    for k, image in enumerate(small):
+        for x in (200, 700):
+            wanted = frames[3 * k][500, 2 * x].astype(int)
+            # FFmpeg may pick a neighboring frame, at most 4 levels apart.
+            assert abs(image[250, x].astype(int) - wanted).max() <= 12
+    (row,) = Segments(tmp_path).update()
+    assert row[1:] == pytest.approx((0, 1.5), abs=0.05)
+    video = cv.VideoCapture(str(row[0]))
+    for i in range(45):
+        ok, image = video.read()
+        assert ok
+        for x in (400, 1400):
+            wanted = frames[i][500, x].astype(int)
+            assert abs(image[500, x].astype(int) - wanted).max() <= 12
 
 
 def test_quiet_drive_and_full_storage(drive, tmp_path, monkeypatch):
@@ -152,7 +217,7 @@ def test_stopping_early_saves_the_open_clip(drive, tmp_path, monkeypatch):
     clip = json.loads((out / "clip-0001.json").read_text())
     assert clip["start_s"] <= 1.5 and 3 <= clip["end_s"] < 7
     assert not scan(out / clip["file"])["gaps"]
-    assert not list(out.glob("buffer/*.ts"))
+    assert not list(out.glob("dashcam-*"))
 
 
 def test_camera_failure_is_reported(tmp_path, monkeypatch):
@@ -191,7 +256,13 @@ def test_converted_model_is_checked(tmp_path):
     (tmp_path / "model.bin").write_bytes(b"weights")
     good = {"model.bin": checksum(tmp_path / "model.bin")}
     record = tmp_path / "converted.json"
-    for source, files in [("other", good), ("abc", {"model.bin": "0"})]:
-        record.write_text(json.dumps({"source_sha256": source, "files": files}))
-        with pytest.raises(ValueError, match="mismatch"):
+    size = list(screen.SIZE)
+    for source, files, shape, message in [
+        ("other", good, size, "mismatch"),
+        ("abc", {"model.bin": "0"}, size, "mismatch"),
+        ("abc", good, [544, 960], "size has changed"),
+    ]:
+        data = {"source_sha256": source, "files": files, "size": shape}
+        record.write_text(json.dumps(data))
+        with pytest.raises(ValueError, match=message):
             screen.converted(tmp_path, "abc")

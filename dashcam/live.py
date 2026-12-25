@@ -1,7 +1,11 @@
 """Record continuously and keep only the clips around possible events.
 
-One FFmpeg process writes short segments and passes small frames to the screen.
+One process writes short segments and passes small frames to the screen.
 Recording never waits for detection. A slow computer skips samples instead.
+
+Frames are stored as separate JPEG pictures. A Raspberry Pi 5 has no video encoder,
+and H.264 at 1080p would leave too little time for detection. `compress` converts
+the saved clips afterwards.
 """
 
 import json
@@ -9,6 +13,8 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 from collections import deque
@@ -17,7 +23,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .media import save
+from .encode import library
+from .media import save, scan
 from .model import checksum
 from .screen import AFTER, BEFORE, Watcher
 
@@ -28,6 +35,7 @@ LONGEST = 60
 RESERVE = 1_000_000_000
 # Analysis frame size. Recordings keep the full camera resolution.
 WIDTH, HEIGHT = 960, 540
+SMALL = f"scale={WIDTH}:{HEIGHT}:flags=fast_bilinear"
 
 
 class Keeper:
@@ -139,17 +147,21 @@ def commands(source, folder, hz, fps):
         feed = [*ffmpeg, "-protocol_whitelist", "file,pipe", "-re", "-i", str(source)]
         feed += ["-map", "0:V:0", "-vf", fit, "-pix_fmt", "yuv420p"]
         feed += ["-f", "rawvideo", "-"]
+    if library():
+        numbers = (1920, 1080, fps, hz, WIDTH, HEIGHT, SEGMENT)
+        encode = [sys.executable, "-m", "dashcam.encode", str(folder)]
+        return feed, encode + [str(n) for n in numbers]
     ffmpeg += ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-video_size", "1920x1080"]
     ffmpeg += ["-framerate", str(fps), "-i", "-"]
     ffmpeg += ["-map", "0:V:0", "-an", "-map_metadata", "-1"]
-    ffmpeg += ["-c:v", "libx264", "-preset", "superfast", "-crf", "21"]
-    ffmpeg += ["-maxrate", "16M", "-bufsize", "32M", "-pix_fmt", "yuv420p"]
-    ffmpeg += ["-force_key_frames", f"expr:gte(t,n_forced*{SEGMENT})"]
+    ffmpeg += ["-c:v", "mjpeg", "-q:v", "4", "-huffman", "default"]
+    # The pixels stay in video range, and the files say so.
+    ffmpeg += ["-strict", "unofficial", "-color_range", "tv"]
     ffmpeg += ["-f", "segment", "-segment_time", str(SEGMENT)]
-    ffmpeg += ["-segment_format", "mpegts", "-segment_list_type", "csv"]
+    ffmpeg += ["-segment_format", "matroska", "-segment_list_type", "csv"]
     ffmpeg += ["-segment_list", str(folder / "segments.csv")]
-    ffmpeg += [str(folder / "%07d.ts")]
-    ffmpeg += ["-map", "0:V:0", "-an", "-vf", f"fps={hz},scale={WIDTH}:{HEIGHT}"]
+    ffmpeg += [str(folder / "%07d.mkv")]
+    ffmpeg += ["-map", "0:V:0", "-an", "-vf", f"fps={hz},{SMALL}"]
     ffmpeg += ["-pix_fmt", "bgr24", "-f", "rawvideo", "-"]
     return feed, ffmpeg
 
@@ -167,7 +179,7 @@ def join(parts, path):
             [
                 *("ffmpeg", "-nostdin", "-v", "error", "-f", "concat", "-safe", "0"),
                 *("-i", str(listing), "-map", "0:v:0", "-c", "copy"),
-                *("-f", "mp4", str(partial)),
+                *("-f", "matroska", str(partial)),
             ],
             check=True,
         )
@@ -182,9 +194,9 @@ def join(parts, path):
 class Recorder:
     """Save intervals from the rolling segments and delete the rest."""
 
-    def __init__(self, out, started):
+    def __init__(self, out, buffer, started):
         self.out, self.started = out, started
-        self.segments = Segments(out / "buffer")
+        self.segments = Segments(buffer)
         self.keeper = Keeper()
         self.waiting = []
         # Saving happens on another thread so that slow storage delays nothing.
@@ -225,7 +237,7 @@ class Recorder:
             self.skipped += 1
             print("Not enough space to save a clip", flush=True)
             return
-        path = self.out / f"clip-{len(self.clips) + 1:04d}.mp4"
+        path = self.out / f"clip-{len(self.clips) + 1:04d}.mkv"
         join(parts, path)
         clip = {
             "file": path.name,
@@ -240,6 +252,63 @@ class Recorder:
         self.clips.append(clip)
         save(path.with_suffix(".json"), clip)
         print(f"Saved {path.name} · {', '.join(clip['reasons'])}", flush=True)
+
+
+def memory():
+    """Return a folder held in memory, which spares the memory card, or None.
+
+    Linux may empty /dev/shm when the user logs out, so it is not suitable.
+    """
+    try:
+        mounts = Path("/proc/mounts").read_text().splitlines()
+    except OSError:
+        return None
+    return (
+        Path("/tmp")
+        if any(z.split()[1:3] == ["/tmp", "tmpfs"] for z in mounts)
+        else None
+    )
+
+
+def compress(folder):
+    """Convert finished clips to H.264, keeping the JPEG version until it is safe."""
+    for path in sorted(folder.glob("clip-*.mkv")):
+        record = path.with_suffix(".json")
+        if not record.is_file():
+            continue
+        clip = json.loads(record.read_text())
+        if checksum(path) != clip["sha256"]:
+            raise ValueError(f"{path.name} changed after it was saved")
+        small = path.with_suffix(".mp4")
+        partial = path.with_suffix(".part")
+        subprocess.run(
+            [
+                *("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(path)),
+                *("-map", "0:v:0", "-c:v", "libx264", "-preset", "veryfast"),
+                *("-crf", "18", "-pix_fmt", "yuv420p", "-color_range", "tv"),
+                *("-fps_mode", "passthrough", "-movflags", "+faststart"),
+                *("-f", "mp4", str(partial)),
+            ],
+            check=True,
+        )
+        before, after = scan(path), scan(partial)
+        if (
+            before["frames"] != after["frames"]
+            or abs(before["duration"] - after["duration"]) > 0.05
+        ):
+            partial.unlink()
+            raise ValueError(f"{path.name} was not converted completely")
+        partial.rename(small)
+        recorded = {k: clip[k] for k in ("file", "sha256", "bytes")}
+        clip |= {
+            "file": small.name,
+            "sha256": checksum(small),
+            "bytes": small.stat().st_size,
+            "recorded": recorded,
+        }
+        save(record, clip)
+        path.unlink()
+        print(f"Compressed {small.name} · {small.stat().st_size / 1e6:.0f} MB")
 
 
 def temperature():
@@ -264,8 +333,9 @@ def run(source, out, hz=10, center=0.5, weights=None, fps=30):
     watcher.step(0.0, np.zeros((HEIGHT, WIDTH, 3), np.uint8))
     watcher.reset()
     out = out.expanduser()
-    (out / "buffer").mkdir(parents=True, exist_ok=False)
-    supply, record = commands(source, out / "buffer", hz, fps)
+    out.mkdir(parents=True, exist_ok=False)
+    buffer = Path(tempfile.mkdtemp(prefix="dashcam-", dir=memory() or out))
+    supply, record = commands(source, buffer, hz, fps)
     stop = threading.Event()
     before = {s: signal.signal(s, lambda *_: stop.set()) for s in STOP}
     started = time.time()
@@ -275,7 +345,7 @@ def run(source, out, hz=10, center=0.5, weights=None, fps=30):
     proc = subprocess.Popen(record, stdin=feed.stdout, **options)
     feed.stdout.close()
     source_of_frames = Latest(proc.stdout, hz)
-    recorder = Recorder(out, started)
+    recorder = Recorder(out, buffer, started)
     work = []
     hottest = None
     t = 0.0
@@ -306,6 +376,7 @@ def run(source, out, hz=10, center=0.5, weights=None, fps=30):
         for s, handler in before.items():
             signal.signal(s, handler)
         recorder.step(t, [], final=True)
+        shutil.rmtree(buffer, ignore_errors=True)
     offered = source_of_frames.offered
     ms = np.array(work or [0]) * 1000
     result = {
