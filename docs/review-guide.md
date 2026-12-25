@@ -139,7 +139,11 @@ Leave out `--input` to use the camera. Ctrl-C or a normal termination signal sav
 - Clips longer than 60 seconds continue in the next file, with up to two segments repeated. Footage without triggers is deleted after about 8 seconds.
 - Clips are not saved when less than 1 GB of storage remains. Existing clips are never deleted.
 - Each clip has a JSON file with its checksum, time and triggers. `started_at` comes from the system clock, which has to be correct for the time to be useful.
-- `live.json` reports `checked_per_second`, the work per sample in milliseconds and the highest processor temperature where available. Aim for at least 8 checked samples per second.
+- `live.json` reports `checked_per_second`, the work per sample in milliseconds and the highest processor temperature where available. Aim for at least 9 checked samples per second.
+
+A Raspberry Pi 5 with 8 GB of memory and a fan checked 8.9 samples per second for eight minutes at 1080p and 30 frames per second, indoors. It reached 75°C and did not slow down. Raw frames from memory stood in for a camera. Update the bootloader first with `sudo rpi-eeprom-update -a` and restart. The version from September 2024 allowed only 6.4 samples per second.
+
+Detections differ slightly between processors. Scored with its own detections, the Raspberry Pi caught 13 of the 13 development events at 9 and 10 samples per second, and 12 at 8.
 
 ### Vehicle reports
 
