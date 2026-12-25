@@ -37,6 +37,32 @@ def main():
         default="paint",
         help="Fit visible paint, or use the optional local driving model",
     )
+    screen = sub.add_parser(
+        "screen", help="Save clips around moments worth a full analysis"
+    )
+    screen.add_argument("--input", type=Path, required=True)
+    screen.add_argument("--out", type=Path, required=True)
+    screen.add_argument("--hz", type=float, default=10, help="Samples per second")
+    screen.add_argument(
+        "--center",
+        type=float,
+        default=0.5,
+        help="Where the camera points while driving straight, across the image",
+    )
+    live = sub.add_parser(
+        "live", help="Record continuously and keep clips around possible events"
+    )
+    live.add_argument(
+        "--input", type=Path, help="Play a local video instead of using the camera"
+    )
+    live.add_argument("--out", type=Path, required=True)
+    live.add_argument("--fps", type=int, default=30, help="Camera frames per second")
+    live.add_argument("--hz", type=float, default=10, help="Samples per second")
+    live.add_argument("--center", type=float, default=0.5)
+    for command in (screen, live):
+        command.add_argument(
+            "--weights", type=Path, help="Folder with a converted detector"
+        )
     regress = sub.add_parser(
         "regress", help="Check local recordings against expected timeline events"
     )
@@ -99,6 +125,20 @@ def main():
         try:
             return run(a.input, a.out, a.analysis, a.source)
         except (OSError, ValueError, KeyError, TypeError) as exc:
+            p.error(str(exc))
+    if a.cmd == "screen":
+        from .screen import run
+
+        try:
+            return run(a.input, a.out, a.hz, a.center, a.weights)
+        except (OSError, ValueError) as exc:
+            p.error(str(exc))
+    if a.cmd == "live":
+        from .live import run
+
+        try:
+            return run(a.input, a.out, a.hz, a.center, a.weights, a.fps)
+        except (OSError, ValueError) as exc:
             p.error(str(exc))
     if a.cmd == "regress":
         from .regression import run

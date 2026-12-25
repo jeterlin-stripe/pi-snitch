@@ -43,6 +43,8 @@ python -m dashcam analyze --input data/raw/example.mp4 --out runs/review
 
 Open **`runs/review/report.md`** for the event timeline, plate candidates and evidence links. Use a fresh output directory for each recording. Add `--no-ocr` to skip plate recognition or `--masks` to use the optional crosswalk model.
 
+To keep only the moments that may need a review, [`dashcam screen`](docs/review-guide.md#screening-long-drives) checks a finished recording and [`dashcam live`](docs/review-guide.md#recording-and-screening-live) records and checks at the same time. Both are experimental.
+
 Add [`--lanes`](docs/review-guide.md#experimental-lane-preview) to preview stripe types and possible lanes without changing alerts. Lanes appear only when enough cars are visible to estimate the horizon. Pink areas mark short projections through gaps in visible paint. With the [optional driving model](docs/review-guide.md#optional-driving-model) installed, `--lanes model` follows lanes through gaps and curves and reads the color and pattern of each line. To reuse the tracks from the run above, use `python -m dashcam lanes --input data/raw/example.mp4 --analysis runs/review --out runs/lane-preview`.
 
 Follow a [vehicle link](docs/review-guide.md#vehicle-reports) to review related events together. Each shared video is linked once on the vehicle page. Matches are estimates within one recording. The timeline explains why uncertain entries remain unassigned.

@@ -89,6 +89,53 @@ python -m dashcam lanes --source model --input data/raw/example.mp4 --analysis r
 - **Paint** — The model does not report color or pattern. Those come from visible paint within 0.3 m of each line. Color and stripe count need five readings in the last second with 70% agreement. S requires paint on 85% of visible rows. D requires movement, paint on 25–65% of visible rows and alternation on 70% of the rows, because dashes slide toward the camera while worn paint does not. Everything else is `?`. A line without a color was inferred by the model and may have no paint at all.
 - **Limits** — Confidence is not accuracy. Turning, stopping, wide lenses, unusual mounts and roads unlike the training data can all mislead the model. Nothing here changes alerts or establishes a violation.
 
+### Screening long drives
+
+`screen` runs one light pass and saves clips around moments that may deserve a full analysis. It is a first step toward a small in-car recorder. It decides what to keep and never what happened.
+
+```sh
+python -m dashcam screen --input data/raw/example.mp4 --out runs/screen
+```
+
+`screen.json` lists each clip with its checksum, times and reasons. Clips copy the original picture without re-encoding or audio, starting at the last keyframe before the requested time. Each trigger keeps 6 seconds before and 4 after, and overlapping intervals merge.
+
+- **sideways** — A vehicle moved by at least 0.6 of its own width across the view within 3 seconds, with paint within half its width of its middle in three samples. Its width may change by at most 1.5 times in between, because passing a parked or oncoming vehicle reveals its side and looks like sideways movement. Turning of the camera car is removed using the distant background. Boxes cut off by the frame edge are skipped.
+- **on a line** — Paint passed within a quarter of the vehicle's width of its middle in three samples within 0.55 seconds.
+- **near a person** — A vehicle and a person touch the road at a similar depth, within 1.5 times the person's height, in three samples within 0.55 seconds. A person mostly on a motorcycle counts as a rider.
+
+The ten development recordings contain 13 expected events. The table counts events in which the correct vehicle triggered, and the share of other nearby vehicles that also did, using the NCNN detector and frames 960 pixels wide.
+
+| Samples per second | Events | Other vehicles |
+| ---: | ---: | ---: |
+| 10 | 13 of 13 | 38% |
+| 8 | 13 of 13 | 21% |
+| 7 | 13 of 13 | 26% |
+| 6 | 12 of 13 | 21% |
+
+The rules were adjusted using these same recordings, so the result is optimistic.
+
+One ordinary 11-minute city drive measured how much footage is kept. The rules were tuned on its first six minutes and then applied to the other five. They kept 47% and 48%, compared with 91% and 98% before. This is a single drive, so expect other roads and cameras to differ.
+
+### Recording and screening live
+
+`live` records continuously and keeps only the clips around triggers. It uses the Raspberry Pi camera, or plays a local video at normal speed through the same path. No Raspberry Pi or camera has been tested yet.
+
+Convert the detector once during connected setup. NCNN took about half as long per frame as PyTorch on an M1 Pro. The converted folder can be copied to another computer, which then only needs the `ncnn` package.
+
+```sh
+python -m pip install -r requirements-ncnn.txt
+python -m tools.convert_ncnn
+python -m dashcam live --input data/raw/example.mp4 --out runs/live --weights weights/yolo26n_ncnn_model
+```
+
+Leave out `--input` to use the camera. Ctrl-C or a normal termination signal saves the open clip before exiting. A sudden loss of power can lose the clip in progress, and its two-second segments stay in `buffer/`.
+
+- Video is recorded at 1080p without audio. Detection uses 960-pixel-wide frames. If it falls behind, it skips samples and recording continues.
+- Clips longer than 60 seconds continue in the next file, with up to two segments repeated. Footage without triggers is deleted after about 8 seconds.
+- Clips are not saved when less than 1 GB of storage remains. Existing clips are never deleted.
+- Each clip has a JSON file with its checksum, time and triggers. `started_at` comes from the system clock, which has to be correct for the time to be useful.
+- `live.json` reports `checked_per_second`, the work per sample in milliseconds and the highest processor temperature where available. Aim for at least 7 checked samples per second.
+
 ### Vehicle reports
 
 `analyze` links each matched vehicle to a page under `vehicles/`. A label such as `V4.2` means a group starting at the second segment of shared track 4 in this recording. Labels cannot identify vehicles across recordings. In `summary.json`, each vehicle lists its recording-relative interval, report path and zero-based indices into `items`. Each item retains the detector, status and evidence. A null `vehicle_id` leaves the item unassigned. Grouping adds no alerts and does not infer that a flash belongs to a particular maneuver.
