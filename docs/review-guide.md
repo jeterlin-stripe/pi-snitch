@@ -147,7 +147,9 @@ Detections differ slightly between processors. Scored with its own detections, t
 
 ### What needs a review
 
-The report of `analyze` starts with **To review**. Repeated entries of one kind for the same vehicle within 1.5 seconds share a line. Entries with a plain explanation follow under **Set aside**, with the reason. The full timeline lists everything, and nothing is deleted.
+The report of `analyze` starts with **To review**. Repeated entries of one kind for the same vehicle within 1.5 seconds share a line. **Lane changes** follow in a list of their own, and entries with a plain explanation come under **Set aside**, with the reason. The full timeline lists everything, and nothing is deleted.
+
+A lane change is usually legal, and this check knows neither the turn signal nor the line type. It stays under **To review** when another check flags the same vehicle within 1.5 seconds, such as a missing signal or a double line. Otherwise it goes to the list, together with amber flashes from that vehicle unless they support another finding. The list does not mean that the vehicle signaled.
 
 - **Driving past.** The camera car moves and the vehicle comes closer at over 6 m/s, which usually means it is parked or oncoming. This applies to checks of a vehicle's place on the road. Pedestrian and wrong-side checks are never set aside.
 - **Both standing still.** The vehicle and the camera car do not move during the entry, for example at a light. A vehicle that waits on a line is set aside too.

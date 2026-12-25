@@ -10,7 +10,7 @@ import cv2 as cv
 import numpy as np
 import yaml
 
-from . import lane_preview, oblique, pedestrian, summary, wheel_review
+from . import lane_preview, oblique, pedestrian, summary, triage, wheel_review
 from .amber import amber_activity, patch
 from .lane_pass import crossings, stripes
 from .media import inspect, save
@@ -266,7 +266,9 @@ def analyze_recording(src, out, *, ocr=True, masks=False, lanes=None):
         review(src, runs["pedestrian"], runs["regions"], Mapillary())
     items = summary.build(src, out, unified=unified, **runs)
     kept = sum("aside" not in z for z in items)
+    lane = sum(z.get("aside") == triage.LANE for z in items)
     print(
-        f"{kept} entries to review, {len(items) - kept} set aside · {out / 'report.md'}"
+        f"{kept} entries to review, {lane} about lane changes, "
+        f"{len(items) - kept - lane} set aside · {out / 'report.md'}"
     )
     return items

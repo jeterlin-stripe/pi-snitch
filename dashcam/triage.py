@@ -28,6 +28,8 @@ STANDING = "This vehicle and the camera car were both standing still."
 NO_LINE = "No painted line was confirmed under this vehicle. The camera car may have changed lanes instead."
 NO_MARK = "No lane line was measured beside this vehicle, so the turn cannot be judged."
 SIGNAL = "Only a signal was seen. Nothing else was flagged for this vehicle."
+# Listed in a section of its own, because these are ordinary rather than explained.
+LANE = "A lane change without another finding is usually legal. The signal and the line type were not confirmed."
 
 
 def overlap(a, b):
@@ -125,15 +127,30 @@ def judge(items, scene, vehicles):
             reason = None if item.get("marked", True) else NO_MARK
         if reason:
             item["aside"] = reason
-    # A signal supports another finding. It says little about a vehicle alone.
-    active = {
-        z.get("vehicle_id")
+    # The lane change check knows neither the signal nor the line type. Other checks
+    # do, so a lane change stays up for review next to one of their findings.
+    findings = [
+        z
         for z in items
-        if "aside" not in z and z["kind"] != "Amber flashes"
-    }
+        if "aside" not in z and z["kind"] not in ("Amber flashes", "lane_change")
+    ]
+    lanes = [z for z in items if "aside" not in z and z["kind"] == "lane_change"]
+    for item in lanes:
+        label = item.get("vehicle_id")
+        if not label or not any(
+            z.get("vehicle_id") == label
+            and z["start"] - GAP <= item["end"]
+            and item["start"] <= z["end"] + GAP
+            for z in findings
+        ):
+            item["aside"] = LANE
+    # A signal supports another finding. It says little about a vehicle alone.
+    active = {z.get("vehicle_id") for z in findings}
+    changed = {z.get("vehicle_id") for z in lanes} - {None}
     for item in items:
-        if item["kind"] == "Amber flashes" and item.get("vehicle_id") not in active:
-            item["aside"] = SIGNAL
+        label = item.get("vehicle_id")
+        if item["kind"] == "Amber flashes" and label not in active:
+            item["aside"] = LANE if label in changed else SIGNAL
 
 
 def episodes(items):

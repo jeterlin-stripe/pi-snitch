@@ -376,6 +376,10 @@ def build(
             reasons = dict.fromkeys(z["aside"] for z in items if "aside" in z)
             text.extend(["## To review", ""])
             text.extend(list(rows(None)) or ["Nothing stands out."])
+            if triage.LANE in reasons:
+                del reasons[triage.LANE]
+                text.extend(["", "## Lane changes", "", triage.LANE, ""])
+                text.extend(rows(triage.LANE))
             if reasons:
                 text.extend(
                     [
