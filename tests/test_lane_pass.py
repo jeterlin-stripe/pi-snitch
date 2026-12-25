@@ -45,3 +45,19 @@ def test_missing_center():
 
 def test_blank():
     assert not stripes(np.zeros((100, 200), np.uint8), (40, 20, 120, 60))
+
+
+def test_line_position_with_even_and_odd_widths():
+    # The search region has an even or odd width depending on the image edge.
+    for left in (100, 41):
+        gray = np.full((300, 400), 60, np.uint8)
+        gray[:, left + 48 : left + 60] = 200
+        # An upright line fits both the left- and right-leaning searches.
+        lines = stripes(gray, [left, 20, left + 100, 120])
+        assert len(lines) == 2
+        for line in lines:
+            assert line[0] == pytest.approx(0.04, abs=0.01)
+            assert line[2] == pytest.approx(0.12, abs=0.01)
+        assert not stripes(
+            np.full((300, 400), 200, np.uint8), [left, 20, left + 100, 120]
+        )

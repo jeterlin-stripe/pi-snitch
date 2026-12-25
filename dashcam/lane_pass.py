@@ -13,14 +13,20 @@ def stripes(gray, box):
     region = gray[y + 2 : y + round(0.83 * w), a : r + w]
     if region.size == 0:
         return []
-    # Use local row brightness to handle changes in exposure.
-    mask = region > np.median(region, axis=1)[:, None] + 40
-    points = []
-    for j, row in enumerate(mask):
-        edges = np.flatnonzero(np.diff(np.r_[0, row, 0])).reshape(-1, 2)
-        for start, end in edges:
-            if 0.065 * w < end - start < 0.40 * w:
-                points.append(((start + end) / 2 + a - x, j + 2, end - start))
+    # Compare with each row's median to handle changes in exposure. Everything
+    # is doubled so that the median of an even row stays a whole number.
+    high = region.shape[1] // 2
+    low = (region.shape[1] - 1) // 2
+    ranked = np.partition(region, (low, high), axis=1).astype(np.int16)
+    median = ranked[:, low] + ranked[:, high]
+    mask = np.zeros((region.shape[0], region.shape[1] + 2), np.int8)
+    mask[:, 1:-1] = 2 * region.astype(np.int16) > median[:, None] + 80
+    change = np.diff(mask, axis=1)
+    rows, start = np.nonzero(change == 1)
+    end = np.nonzero(change == -1)[1]
+    size = end - start
+    wide = (0.065 * w < size) & (size < 0.40 * w)
+    points = np.stack([(start + end) / 2 + a - x, rows + 2, size], axis=1)[wide]
     if len(points) < 10:
         return []
     u, v, width = np.array(points).T
@@ -36,12 +42,9 @@ def stripes(gray, box):
             votes = np.rint(
                 (u[None, :] - slopes[:, None] * v[None, :]) / (0.06 * w)
             ).astype(int)
-            bins = np.zeros((len(slopes), 45), int)
-            np.add.at(
-                bins,
-                (np.arange(len(slopes))[:, None], np.clip(votes + 22, 0, 44)),
-                sel[None, :].astype(int),
-            )
+            cells = 45 * np.arange(len(slopes))[:, None] + np.clip(votes + 22, 0, 44)
+            bins = np.bincount(cells[:, sel].ravel(), minlength=45 * len(slopes))
+            bins = bins.reshape(len(slopes), 45)
             bins[:, [0, -1]] = 0
             p, q = np.unravel_index(bins.argmax(), bins.shape)
             keep = abs(u - slopes[p] * v - (q - 22) * 0.06 * w) < 0.065 * w
