@@ -56,7 +56,11 @@ def main():
     live.add_argument(
         "--input", type=Path, help="Play a local video instead of using the camera"
     )
-    live.add_argument("--out", type=Path, required=True)
+    place = live.add_mutually_exclusive_group(required=True)
+    place.add_argument("--out", type=Path, help="New folder for this recording")
+    place.add_argument(
+        "--drives", type=Path, help="Folder that gets a new subfolder at each start"
+    )
     live.add_argument("--fps", type=int, default=30, help="Camera frames per second")
     live.add_argument("--hz", type=float, default=10, help="Samples per second")
     live.add_argument("--center", type=float, default=0.5)
@@ -143,10 +147,11 @@ def main():
         # starve the recording. The setting is read when the libraries load.
         os.environ.setdefault("OMP_WAIT_POLICY", "passive")
         os.environ.setdefault("GOMP_SPINCOUNT", "0")
-        from .live import run
+        from .live import drive, run
 
+        start, folder = (drive, a.drives) if a.drives else (run, a.out)
         try:
-            return run(a.input, a.out, a.hz, a.center, a.weights, a.fps)
+            return start(a.input, folder, a.hz, a.center, a.weights, a.fps)
         except (OSError, ValueError) as exc:
             p.error(str(exc))
     if a.cmd == "compress":

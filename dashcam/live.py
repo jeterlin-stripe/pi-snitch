@@ -8,10 +8,13 @@ and H.264 at 1080p would leave too little time for detection. `compress` convert
 the saved clips afterwards.
 """
 
+import fcntl
 import json
 import os
+import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -24,18 +27,66 @@ from pathlib import Path
 import numpy as np
 
 from .encode import library
-from .media import save, scan
+from .media import scan
 from .model import checksum
 from .screen import AFTER, BEFORE, Watcher
 
 SEGMENT = 2
-# Longest clip in seconds. Constant triggers continue in the next clip.
-LONGEST = 60
+# Longest clip in seconds. Constant triggers continue in the next clip. A power cut
+# loses the open clip, so this also limits the loss.
+LONGEST = 30
+# Give up on a camera that delivers nothing for this many seconds.
+STALL = 15
+# Seconds between updates of the status file.
+STATUS = 60
 # Stop saving clips when less than this many bytes remain.
 RESERVE = 1_000_000_000
 # Analysis frame size. Recordings keep the full camera resolution.
 WIDTH, HEIGHT = 960, 540
 SMALL = f"scale={WIDTH}:{HEIGHT}:flags=fast_bilinear"
+
+
+def settle(folder):
+    """Make new names in a folder survive a power cut."""
+    handle = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+
+
+def store(path, data):
+    """Write JSON so that a power cut leaves the old file or the new one."""
+    partial = path.with_suffix(".tmp")
+    with partial.open("w") as f:
+        f.write(json.dumps(data, indent=2, allow_nan=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    partial.replace(path)
+    settle(path.parent)
+
+
+def clock():
+    """Return what vouches for the system time: network, hardware or unverified.
+
+    Without its battery, the Raspberry Pi clock chip restarts far in the past. Linux
+    then continues from the last time it saved, so the two disagree.
+    """
+    if Path("/run/systemd/timesync/synchronized").exists():
+        return "network"
+    try:
+        chip = int(Path("/sys/class/rtc/rtc0/since_epoch").read_text())
+    except (OSError, ValueError):
+        return "unverified"
+    return "hardware" if abs(chip - time.time()) < 5 else "unverified"
+
+
+def notify(state):
+    """Tell systemd that the recorder works. Does nothing outside a service."""
+    address = os.environ.get("NOTIFY_SOCKET")
+    if address:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.sendto(state.encode(), address.replace("@", "\0", 1))
 
 
 class Keeper:
@@ -80,6 +131,7 @@ class Latest:
         self.ready = threading.Condition()
         self.offered = 0
         self.ended = False
+        self.stalled = False
         threading.Thread(target=self._fill, daemon=True).start()
 
     def _fill(self):
@@ -98,7 +150,10 @@ class Latest:
     def __iter__(self):
         while True:
             with self.ready:
-                self.ready.wait_for(lambda: self.frames or self.ended)
+                arrived = self.ready.wait_for(
+                    lambda: self.frames or self.ended, timeout=STALL
+                )
+                self.stalled = not arrived
                 if not self.frames:
                     return
                 t, data = self.frames.popleft()
@@ -166,10 +221,9 @@ def commands(source, folder, hz, fps):
     return feed, ffmpeg
 
 
-def join(parts, path):
-    """Join (path, start, end) segments. The name appears when the clip is complete."""
-    listing = path.with_suffix(".txt")
-    partial = path.with_suffix(".part")
+def join(parts, partial):
+    """Join (path, start, end) segments and wait until the file is on the card."""
+    listing = partial.with_suffix(".txt")
     # Stated durations keep the frame times increasing across joins.
     listing.write_text(
         "".join(f"file '{p.resolve()}'\nduration {b - a:.6f}\n" for p, a, b in parts)
@@ -185,17 +239,21 @@ def join(parts, path):
         )
         with partial.open("rb") as f:
             os.fsync(f.fileno())
-        partial.rename(path)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
     finally:
         listing.unlink()
-        partial.unlink(missing_ok=True)
 
 
 class Recorder:
     """Save intervals from the rolling segments and delete the rest."""
 
-    def __init__(self, out, buffer, started):
-        self.out, self.started = out, started
+    def __init__(self, out, buffer):
+        self.out = out
+        # System time at the start of the video. Following the newest frame corrects
+        # for a slow camera start, frame rate drift and a late clock update.
+        self.started = time.time()
         self.segments = Segments(buffer)
         self.keeper = Keeper()
         self.waiting = []
@@ -207,6 +265,8 @@ class Recorder:
         self.skipped = 0
 
     def step(self, now, reasons, final=False):
+        if not final:
+            self.started = time.time() - now
         for reason, key in reasons:
             self.triggers.append(
                 {"time_s": round(now, 3), "reason": reason, "track": key}
@@ -223,7 +283,8 @@ class Recorder:
                 a, b = parts[0][1], parts[-1][2]
                 inside = [z for z in self.triggers if a <= z["time_s"] <= b]
                 self.triggers = [z for z in self.triggers if z["time_s"] > b - BEFORE]
-                self.jobs.append((a, self.saver.submit(self.write, parts, inside)))
+                at = self.started + a
+                self.jobs.append((a, self.saver.submit(self.write, parts, inside, at)))
         if final:
             self.saver.shutdown()
         while self.jobs and self.jobs[0][1].done():
@@ -232,25 +293,30 @@ class Recorder:
         first = min([self.keeper.needed(now), *starts])
         self.segments.drop(float("inf") if final else first - SEGMENT)
 
-    def write(self, parts, triggers):
+    def write(self, parts, triggers, at):
         if shutil.disk_usage(self.out).free < RESERVE:
             self.skipped += 1
             print("Not enough space to save a clip", flush=True)
             return
         path = self.out / f"clip-{len(self.clips) + 1:04d}.mkv"
-        join(parts, path)
+        partial = path.with_suffix(".part")
+        join(parts, partial)
         clip = {
             "file": path.name,
-            "sha256": checksum(path),
-            "bytes": path.stat().st_size,
+            "sha256": checksum(partial),
+            "bytes": partial.stat().st_size,
             "start_s": round(parts[0][1], 3),
             "end_s": round(parts[-1][2], 3),
-            "started_at": round(self.started + parts[0][1], 3),
+            "started_at": round(at, 3),
+            "clock": clock(),
             "reasons": sorted({z["reason"] for z in triggers}),
             "triggers": triggers,
         }
+        # With the record written first, `tidy` can finish an interrupted rename.
+        store(path.with_suffix(".json"), clip)
+        partial.rename(path)
+        settle(self.out)
         self.clips.append(clip)
-        save(path.with_suffix(".json"), clip)
         print(f"Saved {path.name} · {', '.join(clip['reasons'])}", flush=True)
 
 
@@ -277,9 +343,15 @@ def compress(folder):
         if not record.is_file():
             continue
         clip = json.loads(record.read_text())
+        small = path.with_suffix(".mp4")
+        if clip["file"] == small.name:
+            # A power cut came after the smaller version was recorded.
+            if checksum(small) != clip["sha256"]:
+                raise ValueError(f"{small.name} changed after it was saved")
+            path.unlink()
+            continue
         if checksum(path) != clip["sha256"]:
             raise ValueError(f"{path.name} changed after it was saved")
-        small = path.with_suffix(".mp4")
         partial = path.with_suffix(".part")
         subprocess.run(
             [
@@ -298,6 +370,8 @@ def compress(folder):
         ):
             partial.unlink()
             raise ValueError(f"{path.name} was not converted completely")
+        with partial.open("rb") as f:
+            os.fsync(f.fileno())
         partial.rename(small)
         recorded = {k: clip[k] for k in ("file", "sha256", "bytes")}
         clip |= {
@@ -306,9 +380,67 @@ def compress(folder):
             "bytes": small.stat().st_size,
             "recorded": recorded,
         }
-        save(record, clip)
+        store(record, clip)
         path.unlink()
         print(f"Compressed {small.name} · {small.stat().st_size / 1e6:.0f} MB")
+
+
+def sweep(folder):
+    """Remove rolling recordings left in memory by a recorder that was killed."""
+    for path in folder.glob("dashcam-*-*"):
+        try:
+            os.kill(int(path.name.split("-")[1]), 0)
+        except ProcessLookupError:
+            shutil.rmtree(path, ignore_errors=True)
+        except (ValueError, PermissionError):
+            pass
+
+
+def tidy(folder):
+    """Clean up after a power cut. Complete clips are finished, never deleted."""
+    for out in sorted(folder.glob("drive-*")):
+        try:
+            for record in out.glob("clip-*.json"):
+                recover(record)
+            for pattern in ("*.part", "*.txt", "*.tmp"):
+                for path in out.glob(pattern):
+                    path.unlink()
+            if not any(out.iterdir()):
+                out.rmdir()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            # An old problem must not keep a new drive from being recorded.
+            print(f"Left {out.name} as it is: {exc}", flush=True)
+
+
+def recover(record):
+    """Give a complete clip its name if the power went out just before that."""
+    clip = json.loads(record.read_text())
+    path, partial = record.with_name(clip["file"]), record.with_suffix(".part")
+    if path.exists() or not partial.exists():
+        return
+    if checksum(partial) != clip["sha256"]:
+        raise ValueError(f"{partial.name} does not match its record")
+    partial.rename(path)
+    print(f"Recovered {path.name} in {record.parent.name}", flush=True)
+
+
+def drive(source, folder, *options):
+    """Record into a new folder for each start, as an unattended service does."""
+    folder = folder.expanduser()
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / ".lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Another recorder is using this folder") from None
+        tidy(folder)
+        # The clock may repeat a time, so the name needs a random part.
+        name = f"drive-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+        try:
+            run(source, folder / name, *options)
+        finally:
+            if (folder / name).is_dir() and not any((folder / name).iterdir()):
+                (folder / name).rmdir()
 
 
 def temperature():
@@ -334,21 +466,48 @@ def run(source, out, hz=10, center=0.5, weights=None, fps=30):
     watcher.reset()
     out = out.expanduser()
     out.mkdir(parents=True, exist_ok=False)
-    buffer = Path(tempfile.mkdtemp(prefix="dashcam-", dir=memory() or out))
+    place = memory() or out
+    sweep(place)
+    buffer = Path(tempfile.mkdtemp(prefix=f"dashcam-{os.getpid()}-", dir=place))
     supply, record = commands(source, buffer, hz, fps)
     stop = threading.Event()
     before = {s: signal.signal(s, lambda *_: stop.set()) for s in STOP}
-    started = time.time()
     # Separate sessions keep Ctrl-C from ending the recording half written.
     options = {"stdout": subprocess.PIPE, "start_new_session": True}
     feed = subprocess.Popen(supply, stdin=subprocess.DEVNULL, **options)
     proc = subprocess.Popen(record, stdin=feed.stdout, **options)
     feed.stdout.close()
     source_of_frames = Latest(proc.stdout, hz)
-    recorder = Recorder(out, buffer, started)
+    recorder = Recorder(out, buffer)
     work = []
     hottest = None
     t = 0.0
+
+    def status(ended):
+        offered = source_of_frames.offered
+        ms = np.array(work) * 1000
+        clips = list(recorder.clips)
+        result = {
+            "started_at": round(recorder.started, 3),
+            "clock": clock(),
+            "ended": ended,
+            "duration_s": round(offered / hz, 1),
+            "kept_s": round(sum(c["end_s"] - c["start_s"] for c in clips), 1),
+            "clips": len(clips),
+            "clips_skipped_for_space": recorder.skipped,
+            "samples_offered": offered,
+            "samples_checked": len(work),
+            "checked_per_second": round(len(work) / (t + 1 / hz), 2),
+            "work_ms": {
+                "median": round(float(np.median(ms)), 1),
+                "p95": round(float(np.percentile(ms, 95)), 1),
+            },
+            "hottest_c": hottest,
+        }
+        store(out / "live.json", result)
+        return result
+
+    updated = float("-inf")
     try:
         for t, frame in source_of_frames:
             begun = time.perf_counter()
@@ -357,9 +516,15 @@ def run(source, out, hz=10, center=0.5, weights=None, fps=30):
             work.append(time.perf_counter() - begun)
             if len(work) % 50 == 0:
                 hottest = max(filter(None, (hottest, temperature())), default=None)
+            notify("WATCHDOG=1" if len(work) > 1 else "READY=1")
+            if time.monotonic() - updated > STATUS:
+                # If the power goes, this shows how far the drive got.
+                updated = time.monotonic()
+                recorder.saver.submit(status, False)
             if stop.is_set():
                 break
     finally:
+        notify("STOPPING=1")
         # Stop only the feed. FFmpeg then reaches the end of its input and closes
         # the last segment.
         feed.terminate()
@@ -377,28 +542,14 @@ def run(source, out, hz=10, center=0.5, weights=None, fps=30):
             signal.signal(s, handler)
         recorder.step(t, [], final=True)
         shutil.rmtree(buffer, ignore_errors=True)
-    offered = source_of_frames.offered
-    ms = np.array(work or [0]) * 1000
-    result = {
-        "started_at": round(started, 3),
-        "duration_s": round(offered / hz, 1),
-        "kept_s": round(sum(c["end_s"] - c["start_s"] for c in recorder.clips), 1),
-        "clips": len(recorder.clips),
-        "clips_skipped_for_space": recorder.skipped,
-        "samples_offered": offered,
-        "samples_checked": len(work),
-        "checked_per_second": round(len(work) / (t + 1 / hz), 2),
-        "work_ms": {
-            "median": round(float(np.median(ms)), 1),
-            "p95": round(float(np.percentile(ms, 95)), 1),
-        },
-        "hottest_c": hottest,
-    }
-    save(out / "live.json", result)
-    print(json.dumps(result, indent=2))
-    if not offered:
+    if not work:
         raise ValueError("No video arrived")
-    if not stop.is_set() and (code or source is None):
+    stalled = source_of_frames.stalled
+    failed = stalled or (not stop.is_set() and bool(code or source is None))
+    print(json.dumps(status("unexpectedly" if failed else "normally"), indent=2))
+    if stalled:
+        raise ValueError(f"No video arrived for {STALL} seconds")
+    if failed:
         raise ValueError("Recording stopped unexpectedly")
 
 

@@ -1,10 +1,15 @@
+import fcntl
+import hashlib
 import json
+import os
 import shutil
 import signal
+import socket
 import subprocess
 import threading
 import time
 from collections import namedtuple
+from pathlib import Path
 
 import cv2 as cv
 import numpy as np
@@ -14,11 +19,13 @@ from dashcam import live, screen
 from dashcam.live import Keeper, Latest, Segments
 from dashcam.media import scan
 from dashcam.model import checksum
+from tools import recorder_service
 
 
 def test_keeper_waits_merges_and_splits_long_activity(monkeypatch):
     monkeypatch.setattr(live, "BEFORE", 10)
     monkeypatch.setattr(live, "AFTER", 10)
+    monkeypatch.setattr(live, "LONGEST", 60)
     k = Keeper()
     assert k.take(100) == [] and k.needed(100) == 90
     k.add(30)
@@ -235,6 +242,170 @@ def test_camera_failure_is_reported(tmp_path, monkeypatch):
         )
         with pytest.raises(ValueError, match=message):
             live.run(None, tmp_path / message.split()[0])
+
+
+def test_each_start_gets_its_own_folder(drive, tmp_path, monkeypatch):
+    monkeypatch.setattr(Fake, "times", (4.0,))
+    monkeypatch.setattr(live, "clock", lambda: "hardware")
+    folder = tmp_path / "drives"
+    begun = time.time()
+    live.drive(drive, folder)
+    (first,) = folder.glob("drive-*")
+    record = json.loads((first / "clip-0001.json").read_text())
+    assert record["clock"] == "hardware"
+    # The time follows the system clock, not the start of the program.
+    assert begun < record["started_at"] - record["start_s"] < begun + 3
+    result = json.loads((first / "live.json").read_text())
+    assert result["ended"] == "normally" and result["clock"] == "hardware"
+    # A camera that delivers nothing leaves no folder behind.
+    monkeypatch.setattr(live, "commands", failing("exit 1"))
+    with pytest.raises(ValueError, match="No video"):
+        live.drive(drive, folder)
+    assert list(folder.glob("drive-*")) == [first]
+    with (folder / ".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with pytest.raises(ValueError, match="Another recorder"):
+            live.drive(drive, folder)
+
+
+def failing(script, original=live.commands):
+    return lambda *a: (["sh", "-c", script], original(*a)[1])
+
+
+def test_frozen_camera_ends_the_recording(tmp_path, monkeypatch):
+    monkeypatch.setattr(live, "Watcher", Fake)
+    monkeypatch.setattr(Fake, "times", (0.5,))
+    monkeypatch.setattr(live, "STALL", 2)
+    monkeypatch.setattr(shutil, "which", lambda _: "/bin/rpicam-vid")
+    # One second of video, then silence while the camera program keeps running.
+    script = "head -c 93312000 /dev/zero; exec sleep 60"
+    monkeypatch.setattr(live, "commands", failing(script))
+    begun = time.monotonic()
+    with pytest.raises(ValueError, match="for 2 seconds"):
+        live.run(None, tmp_path / "out")
+    assert time.monotonic() - begun < 15
+    # What was recorded before that is kept.
+    clip = json.loads((tmp_path / "out" / "clip-0001.json").read_text())
+    assert scan(tmp_path / "out" / clip["file"])["frames"] >= 25
+    result = json.loads((tmp_path / "out" / "live.json").read_text())
+    assert result["ended"] == "unexpectedly"
+
+
+def test_power_cut_while_saving(tmp_path):
+    def interrupted(name, record, **files):
+        out = tmp_path / name
+        out.mkdir()
+        for suffix, data in files.items():
+            (out / f"clip-0001.{suffix}").write_bytes(data)
+        if record is not None:
+            (out / "clip-0001.json").write_text(record)
+        return out
+
+    good = hashlib.sha256(b"video").hexdigest()
+    record = json.dumps({"file": "clip-0001.mkv", "sha256": good})
+    # The record was written, but the clip had not received its name yet.
+    ready = interrupted("drive-1", record, part=b"video")
+    # The clip was still being joined.
+    joining = interrupted("drive-2", None, part=b"vid", txt=b"file")
+    # Compression was cut off. The original has to stay.
+    shrinking = interrupted("drive-3", record, mkv=b"video", part=b"sma")
+    # These do not add up, so nothing is touched.
+    damaged = interrupted("drive-4", record, part=b"other")
+    broken = interrupted("drive-5", "", part=b"video")
+    unrelated = interrupted("notes", None, txt=b"mine")
+    live.tidy(tmp_path)
+    names = lambda out: sorted(p.name for p in out.iterdir())
+    assert names(ready) == ["clip-0001.json", "clip-0001.mkv"]
+    assert (ready / "clip-0001.mkv").read_bytes() == b"video"
+    assert not joining.exists()
+    assert names(shrinking) == ["clip-0001.json", "clip-0001.mkv"]
+    for out in (damaged, broken):
+        assert names(out) == ["clip-0001.json", "clip-0001.part"]
+    assert names(unrelated) == ["clip-0001.txt"]
+
+
+def test_power_cut_after_compressing(tmp_path):
+    (tmp_path / "clip-0001.mkv").write_bytes(b"large")
+    small = tmp_path / "clip-0001.mp4"
+    small.write_bytes(b"small")
+    record = {"file": small.name, "sha256": "0"}
+    (tmp_path / "clip-0001.json").write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="changed"):
+        live.compress(tmp_path)
+    assert (tmp_path / "clip-0001.mkv").exists()
+    record["sha256"] = checksum(small)
+    (tmp_path / "clip-0001.json").write_text(json.dumps(record))
+    live.compress(tmp_path)
+    assert not (tmp_path / "clip-0001.mkv").exists() and small.exists()
+
+
+def test_leftover_buffers_are_removed(tmp_path):
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    old = tmp_path / f"dashcam-{ended.pid}-abc"
+    used = tmp_path / f"dashcam-{os.getpid()}-abc"
+    other = tmp_path / "dashcam-notes-abc"
+    for path in (old, used, other):
+        path.mkdir()
+    live.sweep(tmp_path)
+    assert not old.exists() and used.exists() and other.exists()
+
+
+def test_clock_needs_network_or_a_running_chip(monkeypatch):
+    files = {}
+
+    class Files(type(Path())):
+        def exists(self):
+            return str(self) in files
+
+        def read_text(self):
+            if str(self) not in files:
+                raise FileNotFoundError
+            return files[str(self)]
+
+    monkeypatch.setattr(live, "Path", Files)
+    assert live.clock() == "unverified"
+    chip = "/sys/class/rtc/rtc0/since_epoch"
+    # The chip lost power and counts from 1970 again.
+    files[chip] = "95\n"
+    assert live.clock() == "unverified"
+    files[chip] = f"{int(time.time())}\n"
+    assert live.clock() == "hardware"
+    files["/run/systemd/timesync/synchronized"] = ""
+    assert live.clock() == "network"
+
+
+def test_messages_reach_the_service_manager(tmp_path, monkeypatch):
+    live.notify("READY=1")  # Nobody listens outside a service.
+    # Socket paths have a short limit, so this one is relative.
+    monkeypatch.chdir(tmp_path)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+        try:
+            s.bind("notify")
+        except PermissionError:
+            pytest.skip("Local connections are blocked")
+        s.settimeout(5)
+        monkeypatch.setenv("NOTIFY_SOCKET", "notify")
+        live.notify("READY=1")
+        assert s.recv(100) == b"READY=1"
+
+
+def test_recorder_reports_that_it_works(drive, tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr(live, "notify", sent.append)
+    live.run(drive, tmp_path / "out")
+    assert sent[0] == "READY=1" and sent[-1] == "STOPPING=1"
+    assert set(sent[1:-1]) == {"WATCHDOG=1"}
+
+
+def test_service_file():
+    text = recorder_service.unit(
+        "/home/me/popo", "/home/me/popo/.venv/bin/python", "me"
+    )
+    assert "ExecStart=/home/me/popo/.venv/bin/python -m dashcam live --drives" in text
+    assert "IPAddressDeny=any" in text and "User=me\n" in text
+    with pytest.raises(ValueError):
+        recorder_service.unit("/home/my files/popo", "/usr/bin/python3", "me")
 
 
 def test_bad_options_and_missing_camera(drive, tmp_path, monkeypatch):

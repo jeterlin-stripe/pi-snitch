@@ -130,20 +130,36 @@ python -m tools.convert_ncnn
 python -m dashcam live --input data/raw/example.mp4 --out runs/live --weights weights/yolo26n_ncnn_model
 ```
 
-Leave out `--input` to use the camera. Ctrl-C or a normal termination signal saves the open clip before exiting. A sudden loss of power loses the clip in progress.
+Leave out `--input` to use the camera. Ctrl-C or a normal termination signal saves the open clip before exiting. A sudden loss of power loses the clip in progress, at most about 30 seconds of video.
 
 - Video is recorded at 1080p without audio as separate JPEG pictures, at roughly 50 to 70 Mbit/s. H.264 would take more than two of the four cores of a Raspberry Pi 5, which has no video encoder. Without libjpeg-turbo, FFmpeg writes the pictures and needs more time.
 - `python -m dashcam compress runs/live` converts the saved clips to H.264 afterwards, for example at home. It checks the frame count and keeps the checksum of the original.
 - Detection uses 960-pixel-wide frames. If it falls behind, it skips samples and recording continues.
 - Recent segments stay in memory when `/tmp` is a memory file system, to spare the memory card.
-- Clips longer than 60 seconds continue in the next file, with up to two segments repeated. Footage without triggers is deleted after about 8 seconds.
+- Clips longer than 30 seconds continue in the next file, with up to two segments repeated. Footage without triggers is deleted after about 8 seconds.
 - Clips are not saved when less than 1 GB of storage remains. Existing clips are never deleted.
-- Each clip has a JSON file with its checksum, time and triggers. `started_at` comes from the system clock, which has to be correct for the time to be useful.
-- `live.json` reports `checked_per_second`, the work per sample in milliseconds and the highest processor temperature where available. Aim for at least 9 checked samples per second.
+- Each clip has a JSON file with its checksum, time and triggers. `started_at` comes from the system clock, and `clock` says what vouches for it. `network` means that the time was synchronized since startup. `hardware` means that the clock chip kept running while the power was off, which needs the Raspberry Pi clock battery. Do not rely on the time of a clip marked `unverified`.
+- `live.json` is updated every minute and reports `checked_per_second`, the work per sample in milliseconds and the highest processor temperature where available. Aim for at least 9 checked samples per second. `ended` stays `false` if the power was cut.
 
 A Raspberry Pi 5 with 8 GB of memory and a fan checked 8.9 samples per second for eight minutes at 1080p and 30 frames per second, indoors. It reached 75°C and did not slow down. Raw frames from memory stood in for a camera. Update the bootloader first with `sudo rpi-eeprom-update -a` and restart. The version from September 2024 allowed only 6.4 samples per second.
 
 Detections differ slightly between processors. Scored with its own detections, the Raspberry Pi caught 13 of the 13 development events at 9 and 10 samples per second, and 12 at 8.
+
+### Starting with the Raspberry Pi
+
+With `--drives` instead of `--out`, each start gets its own subfolder. The recorder first finishes or removes files that a power cut left incomplete. Complete clips are never deleted, so copy them elsewhere before the card is full.
+
+`python -m tools.recorder_service` prints a systemd service for this checkout and changes nothing. Review it, then install it on the Raspberry Pi:
+
+```sh
+python -m tools.recorder_service | sudo tee /etc/systemd/system/dashcam.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now dashcam
+```
+
+The service records from the camera into `runs/drives`, has no network access and restarts three seconds after any failure. A camera that delivers nothing for 15 seconds counts as a failure, and so does a recorder that stops responding for a minute. `systemctl status dashcam` shows whether it is running, and `sudo systemctl stop dashcam` saves the open clip and stops it.
+
+On a Raspberry Pi 5 with raw frames in place of a camera, recording started about 11 seconds after Linux began to boot. It resumed after a frozen or ended camera program, a killed or hung recorder, five forced restarts and one real power cut while recording. All clips saved by then matched their checksums. No camera has been tested.
 
 ### What needs a review
 
