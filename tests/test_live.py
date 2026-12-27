@@ -249,7 +249,7 @@ def test_each_start_gets_its_own_folder(drive, tmp_path, monkeypatch):
     monkeypatch.setattr(live, "clock", lambda: "hardware")
     folder = tmp_path / "drives"
     begun = time.time()
-    live.drive(drive, folder)
+    live.drive(drive, [folder])
     (first,) = folder.glob("drive-*")
     record = json.loads((first / "clip-0001.json").read_text())
     assert record["clock"] == "hardware"
@@ -260,16 +260,70 @@ def test_each_start_gets_its_own_folder(drive, tmp_path, monkeypatch):
     # A camera that delivers nothing leaves no folder behind.
     monkeypatch.setattr(live, "commands", failing("exit 1"))
     with pytest.raises(ValueError, match="No video"):
-        live.drive(drive, folder)
+        live.drive(drive, [folder])
     assert list(folder.glob("drive-*")) == [first]
     with (folder / ".lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with pytest.raises(ValueError, match="Another recorder"):
-            live.drive(drive, folder)
+            live.drive(drive, [folder])
 
 
 def failing(script, original=live.commands):
     return lambda *a: (["sh", "-c", script], original(*a)[1])
+
+
+def test_missing_disk_is_skipped_and_never_created(drive, tmp_path, monkeypatch):
+    monkeypatch.setattr(Fake, "times", (4.0,))
+    disk, card = tmp_path / "disk" / "drives", tmp_path / "card"
+    live.drive(drive, [disk, card])
+    assert not disk.parent.exists()
+    (out,) = card.glob("drive-*")
+    assert (out / "clip-0001.mkv").exists()
+    (problem,) = json.loads((out / "live.json").read_text())["storage_problems"]
+    assert "missing" in problem
+    # With the disk connected, nothing goes to the card.
+    disk.mkdir(parents=True)
+    live.drive(drive, [disk, card])
+    (used,) = disk.glob("drive-*")
+    assert (used / "clip-0001.mkv").exists() and list(card.glob("drive-*")) == [out]
+    assert not json.loads((used / "live.json").read_text())["storage_problems"]
+    assert not list(disk.glob(".probe"))
+
+
+@pytest.mark.parametrize("failure", ["error", "full"])
+def test_failing_disk_hands_the_clip_to_the_card(tmp_path, monkeypatch, failure):
+    disk, card = tmp_path / "disk", tmp_path / "card"
+    disk.mkdir()
+    working = [True]
+
+    def join(parts, partial):
+        if partial.parent == disk and failure == "error" and not working[0]:
+            raise OSError(5, "Input/output error")
+        partial.write_bytes(b"video")
+
+    def space(folder):
+        full = folder == disk and failure == "full" and not working[0]
+        return namedtuple("usage", "free")(0 if full else 1e12)
+
+    monkeypatch.setattr(live, "join", join)
+    monkeypatch.setattr(shutil, "disk_usage", space)
+    recorder = live.Recorder(disk, tmp_path, [card])
+    parts = [(tmp_path / "0.mkv", 0.0, 2.0)]
+    recorder.write(parts, [], 100.0)
+    working[0] = False
+    recorder.write(parts, [], 102.0)
+    # The disk is back, but one drive does not jump between them.
+    working[0] = True
+    recorder.write(parts, [], 104.0)
+    names = lambda folder: sorted(p.name for p in folder.glob("*.mkv"))
+    assert names(disk) == ["clip-0001.mkv"]
+    assert names(card) == ["clip-0002.mkv", "clip-0003.mkv"]
+    assert len(recorder.problems) == 1 and not recorder.skipped
+    # Without another folder, an error ends the recording instead of being hidden.
+    if failure == "error":
+        working[0] = False
+        with pytest.raises(OSError):
+            live.Recorder(disk, tmp_path).write(parts, [], 0.0)
 
 
 def test_frozen_camera_ends_the_recording(tmp_path, monkeypatch):
@@ -404,6 +458,10 @@ def test_service_file():
     )
     assert "ExecStart=/home/me/popo/.venv/bin/python -m dashcam live --drives" in text
     assert "IPAddressDeny=any" in text and "User=me\n" in text
+    folders = ("/mnt/clips/drives", "runs/drives")
+    text = recorder_service.unit("/home/me/popo", "/usr/bin/python3", "me", folders)
+    assert "--drives /mnt/clips/drives runs/drives --weights" in text
+    assert "WantsMountsFor=/mnt/clips/drives /home/me/popo/runs/drives\n" in text
     with pytest.raises(ValueError):
         recorder_service.unit("/home/my files/popo", "/usr/bin/python3", "me")
 

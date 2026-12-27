@@ -157,9 +157,17 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now dashcam
 ```
 
-The service records from the camera into `runs/drives`, has no network access and restarts three seconds after any failure. A camera that delivers nothing for 15 seconds counts as a failure, and so does a recorder that stops responding for a minute. `systemctl status dashcam` shows whether it is running, and `sudo systemctl stop dashcam` saves the open clip and stops it.
+To record to an external disk, mount it with `nofail` in `/etc/fstab`, create a folder on it and list that folder first:
 
-On a Raspberry Pi 5 with raw frames in place of a camera, recording started about 11 seconds after Linux began to boot. It resumed after a frozen or ended camera program, a killed or hung recorder, five forced restarts and one real power cut while recording. All clips saved by then matched their checksums. No camera has been tested.
+```sh
+python -m tools.recorder_service --drives /mnt/clips/drives runs/drives
+```
+
+Folders are tried in order. A folder that is missing, full or not writable is skipped, and only the last one is created. If saving fails during a drive, the same clip and all later ones go to the next folder, in a subfolder of the same name. `storage_problems` in `live.json` says why. Keep the mount point itself writable only by root, so that nothing is saved there while the disk is missing.
+
+The service records from the camera into the first usable folder, has no network access and restarts three seconds after any failure. A camera that delivers nothing for 15 seconds counts as a failure, and so does a recorder that stops responding for a minute. `systemctl status dashcam` shows whether it is running, and `sudo systemctl stop dashcam` saves the open clip and stops it.
+
+On a Raspberry Pi 5 with raw frames in place of a camera, recording started about 11 seconds after Linux began to boot. It resumed after a frozen or ended camera program, a killed or hung recorder, forced restarts and real power cuts while recording, on the memory card and on a USB SSD. All clips saved by then matched their checksums. When the SSD was disconnected while recording, the next clip continued on the memory card without missing video. One recording ran for 4.7 hours at 9.8 checks per second, up to 60 °C. No camera has been tested.
 
 ### What needs a review
 

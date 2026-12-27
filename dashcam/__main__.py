@@ -59,7 +59,11 @@ def main():
     place = live.add_mutually_exclusive_group(required=True)
     place.add_argument("--out", type=Path, help="New folder for this recording")
     place.add_argument(
-        "--drives", type=Path, help="Folder that gets a new subfolder at each start"
+        "--drives",
+        type=Path,
+        nargs="+",
+        help="Folder that gets a new subfolder at each start. "
+        "Later folders are used if earlier ones are missing, full or failing",
     )
     live.add_argument("--fps", type=int, default=30, help="Camera frames per second")
     live.add_argument("--hz", type=float, default=10, help="Samples per second")

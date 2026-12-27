@@ -249,8 +249,11 @@ def join(parts, partial):
 class Recorder:
     """Save intervals from the rolling segments and delete the rest."""
 
-    def __init__(self, out, buffer):
+    def __init__(self, out, buffer, spares=(), problems=()):
         self.out = out
+        # Folders that take over when saving fails.
+        self.spares = list(spares)
+        self.problems = list(problems)
         # System time at the start of the video. Following the newest frame corrects
         # for a slow camera start, frame rate drift and a late clock update.
         self.started = time.time()
@@ -293,11 +296,27 @@ class Recorder:
         first = min([self.keeper.needed(now), *starts])
         self.segments.drop(float("inf") if final else first - SEGMENT)
 
-    def write(self, parts, triggers, at):
-        if shutil.disk_usage(self.out).free < RESERVE:
-            self.skipped += 1
-            print("Not enough space to save a clip", flush=True)
-            return
+    def write(self, *clip):
+        """Save one clip. If that fails, save it in the next folder instead."""
+        while True:
+            try:
+                if shutil.disk_usage(self.out).free >= RESERVE:
+                    return self.put(*clip)
+                problem = "Not enough space to save a clip"
+                if not self.spares:
+                    self.skipped += 1
+                    print(problem, flush=True)
+                    return None
+            except (OSError, subprocess.CalledProcessError) as exc:
+                if not self.spares:
+                    raise
+                problem = f"Saving failed: {exc}"
+            self.problems.append(f"{self.out}: {problem}")
+            self.out = self.spares.pop(0)
+            self.out.mkdir(parents=True, exist_ok=True)
+            print(f"{problem}. Continuing in {self.out}", flush=True)
+
+    def put(self, parts, triggers, at):
         path = self.out / f"clip-{len(self.clips) + 1:04d}.mkv"
         partial = path.with_suffix(".part")
         join(parts, partial)
@@ -424,23 +443,53 @@ def recover(record):
     print(f"Recovered {path.name} in {record.parent.name}", flush=True)
 
 
-def drive(source, folder, *options):
-    """Record into a new folder for each start, as an unattended service does."""
-    folder = folder.expanduser()
-    folder.mkdir(parents=True, exist_ok=True)
-    with (folder / ".lock").open("w") as lock:
+def usable(folder):
+    """Return whether a folder accepts files and has room for clips."""
+    probe = folder / ".probe"
+    try:
+        with probe.open("w") as f:
+            f.write("test")
+            f.flush()
+            os.fsync(f.fileno())
+        probe.unlink()
+        return shutil.disk_usage(folder).free >= RESERVE
+    except OSError:
+        return False
+
+
+def drive(source, folders, *options):
+    """Record into a new folder for each start, as an unattended service does.
+
+    `folders` are in order of preference. The last one has to work and is created if
+    needed. The others are skipped if they are missing, such as a disk that is not
+    connected, and never created. Otherwise an empty mount point would be filled.
+    """
+    *preferred, last = (f.expanduser() for f in folders)
+    last.mkdir(parents=True, exist_ok=True)
+    with (last / ".lock").open("w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("Another recorder is using this folder") from None
-        tidy(folder)
+        problems = []
+        places = []
+        for folder in preferred:
+            if usable(folder):
+                places.append(folder)
+            else:
+                problems.append(f"{folder} was missing, full or not writable")
+                print(problems[-1], flush=True)
+        places.append(last)
+        for folder in places:
+            tidy(folder)
         # The clock may repeat a time, so the name needs a random part.
         name = f"drive-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+        first, *spares = (folder / name for folder in places)
         try:
-            run(source, folder / name, *options)
+            run(source, first, *options, spares=spares, problems=problems)
         finally:
-            if (folder / name).is_dir() and not any((folder / name).iterdir()):
-                (folder / name).rmdir()
+            if first.is_dir() and not any(first.iterdir()):
+                first.rmdir()
 
 
 def temperature():
@@ -451,7 +500,17 @@ def temperature():
         return None
 
 
-def run(source, out, hz=10, center=0.5, weights=None, fps=30):
+def run(
+    source,
+    out,
+    hz=10,
+    center=0.5,
+    weights=None,
+    fps=30,
+    *,
+    spares=(),
+    problems=(),
+):
     if source is not None:
         source = source.expanduser().resolve()
         if not source.is_file():
@@ -478,7 +537,7 @@ def run(source, out, hz=10, center=0.5, weights=None, fps=30):
     proc = subprocess.Popen(record, stdin=feed.stdout, **options)
     feed.stdout.close()
     source_of_frames = Latest(proc.stdout, hz)
-    recorder = Recorder(out, buffer)
+    recorder = Recorder(out, buffer, spares, problems)
     work = []
     hottest = None
     t = 0.0
@@ -503,8 +562,13 @@ def run(source, out, hz=10, center=0.5, weights=None, fps=30):
                 "p95": round(float(np.percentile(ms, 95)), 1),
             },
             "hottest_c": hottest,
+            "storage_problems": list(recorder.problems),
         }
-        store(out / "live.json", result)
+        try:
+            store(recorder.out / "live.json", result)
+        except OSError as exc:
+            # The next clip moves the recording to another folder.
+            print(f"Could not update live.json: {exc}", flush=True)
         return result
 
     updated = float("-inf")
