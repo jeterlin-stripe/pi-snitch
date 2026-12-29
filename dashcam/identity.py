@@ -279,7 +279,7 @@ class Vehicles:
                             conflicts.update((j, index))
                     prior.append(index)
             elif (
-                item.get("detector") in ("cars", "oblique", "pedestrian", "regions")
+                item.get("detector") in ("cars", "oblique", "pedestrian", "regions", "waiting")
                 and item.get("track") is not None
             ):
                 key = self.shared(item["track"], item["start"], item["end"])

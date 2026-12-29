@@ -10,7 +10,15 @@ import cv2 as cv
 import numpy as np
 import yaml
 
-from . import lane_preview, oblique, pedestrian, summary, triage, wheel_review
+from . import (
+    lane_preview,
+    oblique,
+    pedestrian,
+    summary,
+    triage,
+    waiting,
+    wheel_review,
+)
 from .amber import amber_activity, patch
 from .lane_pass import crossings, stripes
 from .media import inspect, save
@@ -33,12 +41,14 @@ class Cars:
         self.amber = defaultdict(list)
         self.readings = defaultdict(list)
         self.motion = []
+        self.size = None
         self.distant = None
         self.previous = None
 
     def observe(self, t, frame, tracks):
         self.pairs.observe(t, frame, tracks)
         h, w = frame.shape[:2]
+        self.size = (w, h)
         gray = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
         small = cv.resize(gray, (960, 540))
         distant = cv.resize(gray, (480, 270))[:130]
@@ -215,6 +225,16 @@ def analyze_recording(src, out, *, ocr=True, masks=False, lanes=None):
         "Crosswalk segmentation · "
         + ("local masks" if masks else "disabled (use --masks)"),
     ]
+    # Someone waiting while others drive over the crosswalk needs the crosswalk model.
+    crosswalks = waiting.installed()
+    coverage.append(
+        "Vehicles passing a person at a crosswalk · "
+        + (
+            "only while the camera car stands still. Traffic lights are not checked."
+            if crosswalks
+            else "skipped (crosswalk model not installed)"
+        )
+    )
     unified = {
         "source_sha256": digest,
         "events": [],
@@ -253,6 +273,15 @@ def analyze_recording(src, out, *, ocr=True, masks=False, lanes=None):
     car_reports(src, out, cars, unified)
     oblique.report(src, out, cars.pairs, unified["events"])
     unified["motion"], unified["paint"] = cars.motion, cars.paint
+    if crosswalks:
+        from .segment import Mapillary
+
+        print("Checking crosswalks during stops", flush=True)
+        with (out / "tracks.jsonl").open() as f:
+            tracks = [json.loads(line) for line in f]
+        waiting.report(
+            src, out, tracks, cars.motion, Mapillary, cars.size, unified["events"]
+        )
     print("Checking both double white rules", flush=True)
     wheel_review.analyze(
         Namespace(input=src, out=runs["wheel"], config=effective),

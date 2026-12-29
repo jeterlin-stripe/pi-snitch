@@ -19,6 +19,7 @@ Pi Snitch reviews dashcam footage on your Mac and saves clips of traffic events 
 | [Turn signal use](docs/review-guide.md#turn-signal-screening) | Repeated flashes before and during a lane change | Analyze |
 | [Pedestrian visibility gap](docs/review-guide.md#pedestrian-visibility-review) | A brief loss of visibility, walking direction and whether the vehicle moves away behind the pedestrian | Analyze |
 | [Pedestrian clearance](docs/review-guide.md#pedestrian-visibility-review) | A vehicle passing close to a pedestrian on a crosswalk | Analyze (experimental) |
+| [Failure to yield while you wait](docs/review-guide.md#vehicles-passing-a-person-while-you-wait) | A vehicle cutting in front of a person at a crosswalk while your car stands still | Analyze (experimental, needs the optional crosswalk model) |
 | [Right turn from an inner lane](docs/review-guide.md#right-turn-approach-review) | Rightward movement across a possible outer lane near a turn | Analyze (experimental) |
 
 [License plate recognition](docs/review-guide.md#rear-car-review-on-macos) runs automatically for newer Taiwanese car plates when Tesseract is installed.

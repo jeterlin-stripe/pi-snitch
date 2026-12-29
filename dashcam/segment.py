@@ -82,8 +82,12 @@ class Mapillary:
             int(self.model.config.label2id[k])
             for k in ("Crosswalk - Plain", "Lane Marking - Crosswalk")
         ]
+        self.walkers, self.riders = (
+            [int(self.model.config.label2id[k]) for k in names]
+            for names in (("Person",), ("Bicyclist", "Motorcyclist", "Other Rider"))
+        )
 
-    def predict(self, frame, height=384):
+    def scores(self, frame, height):
         import torch
 
         width = 32 * round(height * frame.shape[1] / frame.shape[0] / 32)
@@ -100,8 +104,31 @@ class Mapillary:
             out = self.model(pixel_values=x)
             classes = out.class_queries_logits[0].softmax(-1)[:, :-1]
             masks = out.masks_queries_logits[0].sigmoid()
-            scores = torch.einsum("qc,qhw->chw", classes, masks)
-            winner = scores.argmax(0)
-            return torch.stack(
-                [torch.where(winner == i, scores[i], 0.0) for i in self.labels]
-            ).numpy()
+            return torch.einsum("qc,qhw->chw", classes, masks).numpy()
+
+    def predict(self, frame, height=384):
+        scores = self.scores(frame, height)
+        winner = scores.argmax(0)
+        return np.stack([np.where(winner == i, scores[i], 0) for i in self.labels])
+
+    def on_foot(self, frame, box, height=384):
+        """Return the shares of a person's box covered by a walker and by a rider.
+
+        The model sees a close-up, because people in a full frame are small.
+        """
+        l, b, r, y = box
+        tall, middle = y - b, (l + r) / 2
+        a, c = max(int(middle - 1.6 * tall), 0), int(middle + 1.6 * tall)
+        top, bottom = max(int(b - tall / 2), 0), int(y + tall / 2)
+        view = frame[top:bottom, a:c]
+        winner = self.scores(view, height).argmax(0)
+        h, w = winner.shape
+        x, z = w / view.shape[1], h / view.shape[0]
+        inside = winner[
+            max(round((b - top) * z), 0) : round((y - top) * z) + 1,
+            max(round((l - a) * x), 0) : round((r - a) * x) + 1,
+        ]
+        return tuple(
+            float(np.isin(inside, kinds).mean())
+            for kinds in (self.walkers, self.riders)
+        )

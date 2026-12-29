@@ -420,6 +420,17 @@ The crosswalk command now checks extra frames when the 10 Hz tracks show a plaus
 
 Measurements based on tracked paint remain secondary when direct observations exist. Pair checks are in regions.json. Nearby pairs with insufficient evidence stay in manual review. The additional measurements are experimental. Changing perspective, mismatched stripe groups and box edges can bias the estimate. Synthetic negative tests cover apparent camera movement, stopping, passing behind and maintaining clearance. They do not establish performance on unlabeled drives.
 
+### Vehicles passing a person while you wait
+
+`dashcam analyze` runs this check automatically when the crosswalk model from the previous sections is installed. The coverage list in the report says so when it is not. The check covers only times when the camera car stands still for at least two seconds. An entry needs all of the following.
+
+- The lower edge of the vehicle moves past the level of a person's feet, within 3 m to the side. Distances assume a person 1.7 m tall and are rough.
+- The person is seen within half a second of that moment and is standing or walking toward the vehicle's path. A vehicle that passes behind somebody who has already crossed is left out.
+- The person and the vehicle are both at a predicted crosswalk.
+- A close-up of the person does not look like a rider. The tracker often misses the motorcycle under a rider.
+
+Each entry is marked for manual review and links to a still in `waiting/`. The check does not read the traffic light, does not tell whether the driver stopped first and cannot see a crosswalk from the side. A child looks farther away than an adult, which makes the distance too large. An entry does not establish a violation.
+
 ### One report per recording
 
 Pass completed runs for the same local input. The command checks the video digest and uses the current track and mask records. Keep the run directories in place for relative evidence links. Choose a fresh output directory each time.
