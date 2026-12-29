@@ -39,8 +39,8 @@ def under(t):
 
 @pytest.mark.parametrize("hz", [5, 7, 10])
 def test_sideways_movement(hz):
-    # One full vehicle width to the right in two seconds, across a line.
-    scene = lambda t: [box(0.4 + 0.1 * min(t, 2) / 2, 0.1)]
+    # More than one vehicle width to the right in two seconds, across a line.
+    scene = lambda t: [box(0.4 + 0.13 * min(t, 2) / 2, 0.1)]
     found = play(scene, paint=under, hz=hz)
     assert found and all(z[1:] == ("sideways", 1) for z in found)
     assert found[0][0] > 1
@@ -48,6 +48,11 @@ def test_sideways_movement(hz):
     assert not play(scene, hz=hz)
     assert not play(scene, paint=lambda t: {1: [0.7]}, hz=hz)
     assert not play(scene, paint=lambda t: under(t) if t == 1 else {}, hz=hz)
+    # Half a width stays within a lane.
+    assert not play(lambda t: [box(0.4 + 0.05 * min(t, 2) / 2, 0.1)], paint=under)
+    # Crossing traffic while the camera car stands still.
+    assert not play(scene, paint=under, hz=hz, motion=lambda t: 0.0)
+    assert play(scene, paint=under, hz=hz, motion=lambda t: 0.03)
 
 
 def test_harmless_movement_is_ignored():
@@ -82,7 +87,11 @@ def test_harmless_movement_is_ignored():
 def test_line_below_a_vehicle():
     still = lambda t: [box(0.5, 0.1)]
     found = play(still, paint=lambda t: {1: [0.1]} if t >= 2 else {1: [0.6]})
-    assert {z[1:] for z in found} == {("on a line", 1)} and found[0][0] >= 2
+    assert {z[1:] for z in found} == {("on a line", 1)} and found[0][0] >= 2.6
+    # Driving over a line quickly.
+    assert not play(still, paint=lambda t: {1: [0.1]} if 2 <= t < 2.5 else {})
+    # Some samples without visible paint.
+    assert play(still, paint=lambda t: {1: [0.1]} if round(t * 10) % 5 else {})
     assert not play(still, paint=lambda t: {1: [0.6, -0.7]})
     # One stray reading, and paint below another vehicle.
     assert not play(still, paint=lambda t: {1: [0.0]} if t == 2 else {})
@@ -90,18 +99,26 @@ def test_line_below_a_vehicle():
 
 
 def test_person_near_a_vehicle():
-    car = box(0.4, 0.1)
+    # The vehicle moves past a person at about 2 m/s.
+    car = lambda t: box(0.4 + 0.07 * t, 0.1)
     person = lambda x, bottom, size=0.15: (7, 0, x, bottom - size, x + 0.04, bottom)
     close = person(0.5, 0.8)
-    assert play(lambda t: [car, close])[0][1:] == ("near a person", 1)
-    assert not play(lambda t: [car, close] if t in (1, 1.1) else [car])
+    found = play(lambda t: [car(t), close], seconds=2)
+    assert found and {z[1:] for z in found} == {("near a person", 1)}
+    # Somebody standing at a parked vehicle, also while the camera car moves by.
+    assert not play(lambda t: [box(0.4, 0.1), close])
+    slides = lambda t: [box(0.3 + 0.05 * t, 0.1), person(0.4 + 0.05 * t, 0.8)]
+    assert not play(slides, seconds=2)
+    assert not play(lambda t: [car(t), close] if t in (1, 1.1) else [car(t)])
+    # The camera car stands still. See the tests for passing a person.
+    assert not play(lambda t: [car(t), close], seconds=2, motion=lambda t: 0.0)
     # A scooter rider beside the vehicle. A parked scooter elsewhere changes nothing.
     scooter = lambda x: (9, 3, x, 0.7, x + 0.05, 0.82)
-    assert not play(lambda t: [car, close, scooter(0.495)])
-    assert play(lambda t: [car, close, scooter(0.8)])
+    assert not play(lambda t: [car(t), close, scooter(0.495)], seconds=2)
+    assert play(lambda t: [car(t), close, scooter(0.8)], seconds=2)
     # Off to the side, far behind, too small, or with no vehicle.
-    for other in (person(0.8, 0.8), person(0.5, 0.65), person(0.5, 0.8, 0.03)):
-        assert not play(lambda t, other=other: [car, other])
+    for other in (person(0.9, 0.8), person(0.5, 0.65), person(0.5, 0.8, 0.03)):
+        assert not play(lambda t, other=other: [car(t), other], seconds=2)
     assert not play(lambda t: [person(0.5, 0.8)])
 
 
@@ -120,31 +137,48 @@ def test_parked_and_waiting_vehicles_are_ignored():
     assert not play(parked, paint=paint, motion=driving, seconds=2.5)
     assert play(parked, paint=paint, motion=stopped, seconds=2.5)
     assert play(parked, paint=paint, seconds=2.5)
-    # Both cars wait at a light, with paint and a pedestrian next to the other one.
-    walker = (7, 0, 0.46, 0.65, 0.5, 0.8)
-    waiting = lambda t: [box(0.4 + 0.001 * (round(t * 10) % 2), 0.1), walker]
-    late = lambda found: [z for z in found if z[0] > 0.5]
-    assert not late(play(waiting, paint=paint, motion=stopped))
-    assert {z[1] for z in late(play(waiting, paint=paint, motion=lambda t: 0.03))} == {
-        "near a person",
-        "on a line",
+    # Both cars wait at a light with paint below the other one.
+    waiting = lambda t: [box(0.4 + 0.001 * (round(t * 10) % 2), 0.1)]
+    assert not play(waiting, paint=paint, motion=stopped)
+    assert {z[1] for z in play(waiting, paint=paint, motion=lambda t: 0.03)} == {
+        "on a line"
     }
-    # The other car moves off while the camera car still waits.
+    # The other car drives along the line while the camera car still waits.
     leaving = lambda t: [box(0.4 + 0.02 * t, 0.1)]
-    assert late(play(leaving, paint=paint, motion=stopped))
+    assert play(leaving, paint=paint, motion=stopped)
 
 
 def test_driving_past_a_person_while_the_camera_car_waits():
-    walker = (7, 0, 0.7, 0.45, 0.72, 0.55)
-    scene = lambda t: [nearer(t), walker]
-    stopped = lambda t: 0.0
-    found = play(scene, motion=stopped, seconds=3)
+    def person(t, x=0.52, speed=0.0):
+        x += speed * (t - 2)
+        return (7, 0, x, 0.5, x + 0.02, 0.6)
+
+    def oncoming(t, end=9):
+        # Level with the person's feet after two seconds, about 1 m to the side.
+        return box(0.4, 0.15, bottom=0.6 + 0.05 * (min(t, end) - 2))
+
+    def past(car=oncoming, who=person, motion=0.0):
+        return play(lambda t: [car(t), who(t)], motion=lambda t: motion, seconds=5)
+
+    found = past()
     assert found and {z[1:] for z in found} == {("drives past a person", 1)}
-    assert not play(scene, motion=lambda t: 0.15, seconds=3)
-    assert not play(lambda t: [nearer(t)], motion=stopped, seconds=3)
-    assert not play(lambda t: [nearer(t, speed=2), walker], motion=stopped, seconds=3)
-    rider = (9, 3, 0.695, 0.48, 0.725, 0.56)
-    assert not play(lambda t: [nearer(t), walker, rider], motion=stopped, seconds=3)
+    assert 2.5 < found[0][0] < 3.6
+    # The camera car moves, or nobody is there.
+    assert ("drives past a person", 1) not in {z[1:] for z in past(motion=0.15)}
+    assert not play(lambda t: [oncoming(t)], motion=lambda t: 0.0, seconds=5)
+    # It stops beside the person, stays far away or takes too long.
+    assert not past(lambda t: oncoming(t, end=2.2))
+    assert not past(who=lambda t: person(t, x=0.7))
+    assert not past(lambda t: box(0.4, 0.15, bottom=0.6 + 0.01 * (t - 2)))
+    # The person walks into its path, or has already crossed it.
+    assert past(who=lambda t: person(t, speed=-0.05))
+    assert not past(who=lambda t: person(t, speed=0.05))
+    # Hidden shortly before the pass, or gone long before.
+    gone = lambda until: lambda t: person(t) if t < until else (8, 0, 0, 0, 0, 0)
+    assert past(who=gone(1.6)) and not past(who=gone(0.8))
+    # A rider.
+    rider = lambda t: [oncoming(t), person(t), (9, 3, 0.515, 0.53, 0.545, 0.61)]
+    assert not play(rider, motion=lambda t: 0.0, seconds=5)
 
 
 def test_background_motion_ignores_vehicles():

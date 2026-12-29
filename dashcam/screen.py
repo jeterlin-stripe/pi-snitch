@@ -23,9 +23,28 @@ VEHICLES = (2, 3, 5, 7)
 BEFORE, AFTER = 6, 4
 # Motion of the distant background in image widths per second. Below STOPPED the
 # camera car stands still. Above MOVING it can overtake or meet parked vehicles.
-STOPPED, SLOW, MOVING = 0.007, 0.05, 0.08
-# Closing speed, in m/s, that ordinary traffic ahead rarely reaches.
+STOPPED, SLOW, MOVING = 0.007, 0.03, 0.08
+# Closing speed, in m/s, that vehicles going the same way rarely reach.
 CLOSING = 5
+# A vehicle has to stay on a line for about this many seconds, in this share of
+# the samples.
+LINE, SHARE = 1.0, 0.7
+# How far a vehicle has to move sideways, in its own widths.
+ASIDE = 1.0
+# Movement of a vehicle relative to a person, in person heights per second. Less
+# is somebody standing beside a parked vehicle.
+RELATIVE = 0.5
+# A vehicle passes a person within this many meters to the side, for a person
+# 1.7 m tall. LEVEL and BEYOND are differences between where both touch the road,
+# in person heights, while beside the person and after the pass.
+NEAR, PERSON_HEIGHT = 3.0, 1.7
+LEVEL, BEYOND = 0.15, 0.4
+# Seconds a vehicle has to get from beside the person to beyond.
+PASS = 2.5
+# Sideways speed in m/s from which a person walks in a clear direction.
+WALKING = 0.5
+# Boxes are fractions of the image size, which is this much wider than high.
+ASPECT = 16 / 9
 # Detector input height and width. It covers this part of a 16:9 frame, from TOP
 # downward, which leaves out most of the sky and the hood.
 SIZE = (416, 960)
@@ -52,13 +71,6 @@ def approach(times, widths):
     return -np.polyfit(times - times[0], 1 / widths, 1)[0] * 1.8 * 0.65
 
 
-def standing(recent, moving):
-    """Return whether the camera car and this vehicle have both stopped."""
-    _, middle, width, _, _ = recent.T
-    limit = 0.03 * width[-1]
-    return moving <= STOPPED and np.ptp(middle) < limit and np.ptp(width) < 2 * limit
-
-
 class Screen:
     """Turn tracked boxes into triggers. Boxes are fractions of image size."""
 
@@ -66,10 +78,11 @@ class Screen:
         self.center = center
         self.turned = 0.0
         self.places = defaultdict(deque)
-        self.people = defaultdict(deque)
-        self.past_people = defaultdict(deque)
+        self.walkers = defaultdict(deque)
+        self.pairs = defaultdict(deque)
+        self.beside = {}
+        self.held = defaultdict(deque)
         self.motion = deque()
-        self.seen = -9.0
 
     def update(self, t, boxes, turn=0.0, paint=None, motion=None):
         """Return (reason, track) pairs for one sample.
@@ -86,71 +99,125 @@ class Screen:
         while self.motion and t - self.motion[0][0] > 1.05:
             self.motion.popleft()
         moving = np.median([m for _, m in self.motion]) if self.motion else None
-        reasons = []
         # A box cut off by the frame edge appears to slide sideways.
         vehicles = [
             z
             for z in boxes
             if z[1] in VEHICLES and z[2] > 0.01 and z[4] < 0.99 and z[4] - z[2] >= 0.04
         ]
-        # Vehicles that only seem to move because the camera car does, or that wait
-        # beside it, and vehicles driving toward a stopped camera car.
-        parked, rushing = set(), set()
+        people = [
+            z
+            for z in boxes
+            if z[1] == PERSON and z[5] - z[3] >= 0.05 and not riding(z, boxes)
+        ]
+        for z in people:
+            self.walkers[z[0]].append((t, z))
+        sideways, online, parked, going = set(), set(), set(), set()
         for key, _, l, _, r, _ in vehicles:
             line = min((abs(p) for p in (paint or {}).get(key, ())), default=9)
             past = self.places[key]
             past.append((t, (l + r) / 2, r - l, self.turned, line))
             while t - past[0][0] > 3:
                 past.popleft()
-            recent = np.array([z for z in past if t - z[0] <= 1.05])
-            if moving is not None and len(recent) >= 3:
-                closing = approach(recent[:, 0], recent[:, 2])
-                if moving <= SLOW and closing > CLOSING and r - l >= 0.06:
-                    rushing.add(key)
-                if standing(recent, moving) or (moving >= MOVING and closing > CLOSING):
-                    parked.add(key)
+            recent = np.array([z for z in past if t - z[0] <= LINE + 0.05])
+            # Only seems to come closer because the camera car drives toward it.
+            if (
+                moving is not None
+                and moving >= MOVING
+                and len(recent) >= 3
+                and approach(recent[:, 0], recent[:, 2]) > CLOSING
+            ):
+                parked.add(key)
+            if (np.ptp(recent[:, 1:3], axis=0) >= (0.1 * (r - l), 0.2 * (r - l))).any():
+                going.add(key)
             if self._sideways(np.array(past)):
-                reasons.append(("sideways", key))
-            if sum(z[4] < 0.25 for z in past if t - z[0] <= 0.55) >= 3:
-                reasons.append(("on a line", key))
-        beside = set()
-        for person in boxes:
-            _, kind, l, b, r, y = person
-            size = y - b
-            if kind != PERSON or size < 0.05 or riding(person, boxes):
-                continue
-            self.seen = t
-            for key, _, a, _, c, z in vehicles:
-                # Near in depth, judged by where both touch the road.
-                gap = max(a - r, l - c, 0)
-                if abs(z - y) < 0.5 * size and gap < 1.5 * size:
-                    beside.add(key)
-        reasons += [("near a person", k) for k in self._held(self.people, beside, t)]
-        reasons = [z for z in reasons if z[1] not in parked]
-        # The camera car has stopped, perhaps for this person. Another does not.
-        passing = rushing if t - self.seen <= 1.05 else ()
-        reasons += [
-            ("drives past a person", k)
-            for k in self._held(self.past_people, passing, t)
-        ]
-        for key in [k for k, v in self.places.items() if t - v[-1][0] > 3]:
-            del self.places[key]
-        for store in (self.people, self.past_people):
-            for key in [k for k, v in store.items() if t - v[-1] > 3]:
+                sideways.add(key)
+            lasting = t - recent[0, 0] >= LINE - 0.15 and len(recent) >= 5
+            if lasting and np.mean(recent[:, 4] < 0.25) >= SHARE:
+                online.add(key)
+        near = self._near(t, people, vehicles)
+        found = [("sideways", k) for k in self._held("sideways", sideways, t, 2)]
+        found += [("on a line", k) for k in sorted(online)]
+        found += [("near a person", k) for k in self._held("near", near, t)]
+        # While the camera car stands still, others cross its view all the time.
+        # What matters then is who drives along a line or past somebody.
+        if moving is not None and moving <= STOPPED:
+            found = [("on a line", k) for k in sorted(online & going)]
+        found = [z for z in found if z[1] not in parked]
+        if moving is not None and moving <= SLOW:
+            passed = self._passed(t, vehicles)
+            found += [
+                ("drives past a person", k) for k in self._held("passed", passed, t)
+            ]
+        for store in (self.places, self.walkers, self.pairs):
+            for key in [k for k, v in store.items() if t - v[-1][0] > 3]:
                 del store[key]
-        return reasons
+        for key in [k for k, v in self.held.items() if t - v[-1] > 3]:
+            del self.held[key]
+        for key in [k for k, v in self.beside.items() if t - v[0] > PASS]:
+            del self.beside[key]
+        return found
 
-    @staticmethod
-    def _held(store, keys, t):
-        """Return the keys that were present in three samples within 0.55 s."""
+    def _held(self, reason, keys, t, count=3):
+        """Return the keys that were present in `count` samples within 0.55 s."""
         found = []
         for key in sorted(keys):
-            past = store[key]
+            past = self.held[reason, key]
             past.append(t)
             while t - past[0] > 0.55:
                 past.popleft()
-            if len(past) >= 3:
+            if len(past) >= count:
                 found.append(key)
+        return found
+
+    def _near(self, t, people, vehicles):
+        """Return vehicles close to a person, unless both keep their places."""
+        found = set()
+        for person, _, l, b, r, y in people:
+            size = y - b
+            for key, _, a, _, c, z in vehicles:
+                past = self.pairs[key, person]
+                across = ((a + c) - (l + r)) / 2 / size * ASPECT
+                past.append((t, across, (z - y) / size))
+                while t - past[0][0] > 1.05:
+                    past.popleft()
+                # Near in depth, judged by where both touch the road.
+                if abs(z - y) >= 0.5 * size or max(a - r, l - c, 0) >= 1.5 * size:
+                    continue
+                if len(past) >= 3:
+                    times, *place = np.array(past).T
+                    speed = [np.polyfit(times - t, v, 1)[0] for v in place]
+                    if np.hypot(*speed) >= RELATIVE:
+                        found.add(key)
+        return found
+
+    def _passed(self, t, vehicles):
+        """Return vehicles that have just driven past a person.
+
+        Their lower edge was level with the person's feet and is now clearly
+        beyond. Vehicles that pass behind somebody walking away do not count.
+        """
+        found = set()
+        for person, past in self.walkers.items():
+            seen, (_, _, l, b, r, y) = past[-1]
+            if t - seen > 0.55:
+                continue
+            size, x = y - b, (l + r) / 2
+            meter = size / PERSON_HEIGHT / ASPECT
+            steps = [(u - t, (z[2] + z[4]) / 2) for u, z in past if t - u <= 1.05]
+            speed = np.polyfit(*np.array(steps).T, 1)[0] if len(steps) >= 3 else 0
+            if abs(speed) < WALKING * meter:
+                speed = 0
+            for key, _, a, _, c, z in vehicles:
+                gap = max(a - x, x - c, 0)
+                if abs(z - y) > LEVEL * size or gap > NEAR * meter:
+                    continue
+                if ((a + c) / 2 - x) * speed >= 0:
+                    self.beside[key, person] = (t, y, size)
+        for key, _, _, _, _, z in vehicles:
+            for (other, _), (_, y, size) in self.beside.items():
+                if other == key and abs(z - y) >= BEYOND * size:
+                    found.add(key)
         return found
 
     def _sideways(self, past):
@@ -168,7 +235,7 @@ class Screen:
         # sideways movement. It also changes size quickly.
         ratio = width[-1] / width[1:-4]
         similar = (ratio <= 1.5) & (ratio >= 1 / 1.5)
-        return bool(((moved >= 0.6) & similar).any())
+        return bool(((moved >= ASIDE) & similar).any())
 
 
 def segments(times, end):

@@ -99,24 +99,24 @@ python -m dashcam screen --input data/raw/example.mp4 --out runs/screen
 
 `screen.json` lists each clip with its checksum, times and reasons. Clips copy the original picture without re-encoding or audio, starting at the last keyframe before the requested time. Each trigger keeps 6 seconds before and 4 after, and overlapping intervals merge.
 
-- **sideways** — A vehicle moved by at least 0.6 of its own width across the view within 3 seconds, with paint within half its width of its middle in three samples. Its width may change by at most 1.5 times in between, because passing a parked or oncoming vehicle reveals its side and looks like sideways movement. Turning of the camera car is removed using the distant background. Boxes cut off by the frame edge are skipped.
-- **on a line** — Paint passed within a quarter of the vehicle's width of its middle in three samples within 0.55 seconds.
-- **near a person** — A vehicle and a person touch the road at a similar depth, within 1.5 times the person's height, in three samples within 0.55 seconds. A person mostly on a motorcycle counts as a rider.
-- **drives past a person** — The camera car has stopped or nearly stopped, a person is in view, and another vehicle still approaches at over 5 m/s.
+- **sideways** — A vehicle moved by at least its own width across the view within 3 seconds, with paint within half its width of its middle in three samples. Its width may change by at most 1.5 times in between, because passing a parked or oncoming vehicle reveals its side and looks like sideways movement. Turning of the camera car is removed using the distant background. Boxes cut off by the frame edge are skipped.
+- **on a line** — Paint stayed within a quarter of the vehicle's width of its middle in at least 70% of the samples of one second.
+- **near a person** — A vehicle and a person touch the road at a similar depth, within 1.5 times the person's height, in three samples within 0.55 seconds. They also have to move relative to each other by at least half the person's height per second, which leaves out most people standing at parked vehicles. A person mostly on a motorcycle counts as a rider.
+- **drives past a person** — The camera car has stopped or nearly stopped. The lower edge of another vehicle was level with a person's feet, within about 3 m to the side, and is clearly beyond them within 2.5 seconds. A vehicle that passes behind somebody walking away from its path does not count.
 
-The movement of the distant background shows whether the camera car moves. The first three triggers ignore a vehicle that the camera car drives toward at over 5 m/s, which is usually parked or oncoming, and a vehicle that stands still while the camera car does too. Speeds assume a vehicle 1.8 m wide and a typical lens, so they are rough. A real violation by a parked vehicle is therefore not kept.
+The movement of the distant background shows whether the camera car moves. While it stands still, only **drives past a person** and **on a line** apply, and the second only to vehicles that are moving themselves. A sideways movement or a quick crossing in front of a waiting camera car is therefore not kept. The first three triggers ignore a vehicle that the camera car drives toward at over 5 m/s, which is usually parked or oncoming. Speeds and distances assume a vehicle 1.8 m wide, a person 1.7 m tall and a typical lens, so they are rough. A real violation by a parked vehicle is not kept.
 
 The detector looks at a band of the frame from 20% to 97% of its height. Mount the camera so that the horizon is near the middle.
 
-The ten development recordings contain 13 expected events. The table uses the NCNN detector and frames 960 pixels wide. Kept footage comes from one ordinary 11-minute city drive in which its driver saw no violation, so all of it is unwanted. The rules were tuned on the first six minutes only.
+The ten development recordings contain 13 expected events. Six more come from ordinary drives, all vehicles that failed to yield while the camera car stood still. The table uses the NCNN detector. The last two columns come from one 11-minute city drive in which its driver saw no violation, so all of that footage is unwanted.
 
 | Samples per second | Events | Kept, minutes 1–6 | Kept, minutes 7–11 |
 | ---: | ---: | ---: | ---: |
-| 10 | 13 of 13 | 31% | 50% |
-| 8 | 13 of 13 | 34% | 51% |
-| 7 | 11 of 13 | 34% | 50% |
+| 10 | 19 of 19 | 21% | 33% |
+| 8 | 19 of 19 | 17% | 35% |
+| 7 | 17 to 19 of 19 | 20% | 35% |
 
-The rules were also adjusted on the event recordings, so the event counts are optimistic. Both pedestrian events missed at 7 samples per second are borderline.
+At 7 samples per second the result depends on which frames are sampled. The rules were adjusted on all of this footage and on eight busier city drives, of which they keep 46%. One 45-minute city drive was only used to test the finished rules. They keep 50% of it, compared with 72% before. The event counts are optimistic, because no violation was held back.
 
 ### Recording and screening live
 
